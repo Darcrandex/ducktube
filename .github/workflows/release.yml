@@ -31,14 +31,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
+      # pnpm 11.x 要求 Node >= 22.13；必须先装 Node 再让 pnpm 使用，
+      # 否则 pnpm 会因缺少 node:sqlite 内置模块而启动失败。
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: pnpm
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

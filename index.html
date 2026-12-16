@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>FouTube</title>
+    <script>
+      // 在 React 挂载前套用主题，避免明亮/暗黑切换时闪烁。
+      (function () {
+        var saved = localStorage.getItem("foutube-theme");
+        var dark =
+          saved === "dark" ||
+          ((!saved || saved === "system") &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
