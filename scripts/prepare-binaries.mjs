@@ -78,15 +78,36 @@ async function download(url, dest) {
 async function extractZip(zipPath, outDir) {
   await mkdir(outDir, { recursive: true });
   if (process.platform === "win32") {
-    execFileSync(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        `Expand-Archive -Force -LiteralPath ${JSON.stringify(zipPath)} -DestinationPath ${JSON.stringify(outDir)}`,
-      ],
-      { stdio: "inherit" },
-    );
+    // 不用 Expand-Archive：PowerShell 7 + 新版 Microsoft.PowerShell.Archive 在部分 .NET
+    // 版本上会调用已移除的 ExtractToDirectory 三参数重载而崩溃。
+    // 直接用 .NET ZipArchive API 逐条目解压并显式覆盖，两个 PowerShell 版本都可用。
+    // 路径通过环境变量传入，避免命令字符串拼接带来的转义问题。
+    const ps = `
+$ErrorActionPreference = 'Stop'
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch { Add-Type -AssemblyName System.IO.Compression.ZipFile }
+$root = [System.IO.Path]::GetFullPath($env:YTFUL_ZIP_OUT)
+$archive = [System.IO.Compression.ZipFile]::OpenRead($env:YTFUL_ZIP_SRC)
+try {
+  foreach ($entry in $archive.Entries) {
+    if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+    $dest = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $entry.FullName))
+    if (-not $dest.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "unsafe zip entry: $($entry.FullName)"
+    }
+    $parent = [System.IO.Path]::GetDirectoryName($dest)
+    if (-not [System.IO.Directory]::Exists($parent)) {
+      [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+    }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+  }
+} finally {
+  $archive.Dispose()
+}
+`;
+    execFileSync("powershell", ["-NoProfile", "-Command", ps], {
+      stdio: "inherit",
+      env: { ...process.env, YTFUL_ZIP_SRC: zipPath, YTFUL_ZIP_OUT: outDir },
+    });
   } else {
     execFileSync("unzip", ["-o", zipPath, "-d", outDir], { stdio: "inherit" });
   }
