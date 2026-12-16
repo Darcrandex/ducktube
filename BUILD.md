@@ -170,15 +170,31 @@ pnpm tauri build
 - yt-dlp / ffmpeg / ffprobe / deno 全部由 CI 按需下载，不提交进仓库
 - 产物上传到**草稿 Release**，人工确认后再正式发布
 
-首次发布操作：
+首次发布推荐用脚本完成版本更新与打 tag：
 
 ```bash
+# 1. 先提交业务代码
 git add .
-git commit -m "chore: release v0.1.0"
+git commit -m "feat: 你的改动"
+
+# 2. 自动递增版本（默认补丁）、生成 release commit、打 tag
+pnpm release          # 0.1.0 -> 0.1.1
+pnpm release minor    # 0.1.0 -> 0.2.0
+pnpm release major    # 0.1.0 -> 1.0.0
+
+# 3. 推送，触发 Actions
 git push origin main
-git tag v0.1.0
-git push origin v0.1.0
+git push origin v0.1.1
 ```
+
+`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag。
+
+- 更新段位：`patch`（默认）/ `minor` / `major`
+- 加 `--push` 可一并推送分支和 tag：`pnpm release minor --push`
+- 加 `--dry-run` 只预览不改动：`pnpm release minor --dry-run`
+- 执行前工作区必须干净（业务代码需先提交）
+
+> 当前版本为 `0.1.0`。若要直接发布第一个 tag `v0.1.0`（不递增版本），手动执行 `git tag v0.1.0 && git push origin v0.1.0`。
 
 > 前提：仓库已推送到 GitHub。签名与公证步骤目前以注释形式留在 workflow 中，配置证书后再启用。
 
