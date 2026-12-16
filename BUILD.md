@@ -160,6 +160,28 @@ pnpm tauri build
 - Windows：建议代码签名以规避 SmartScreen 提示。
 - Linux：注意 sidecar 需保留可执行权限。
 
+### 6.1 GitHub Actions 自动构建（推荐）
+
+已提供 `.github/workflows/release.yml` 与 `scripts/prepare-binaries.mjs`：
+
+- 触发方式：推送 `v*` 标签，例如 `v0.1.0`
+- 构建矩阵：macOS arm64、macOS x86_64、Windows x64、Linux x64
+- 每个 job 先按 `TARGET_TRIPLE` 下载当前平台的四个 sidecar，再执行 `pnpm tauri build`
+- yt-dlp / ffmpeg / ffprobe / deno 全部由 CI 按需下载，不提交进仓库
+- 产物上传到**草稿 Release**，人工确认后再正式发布
+
+首次发布操作：
+
+```bash
+git add .
+git commit -m "chore: release v0.1.0"
+git push origin main
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+> 前提：仓库已推送到 GitHub。签名与公证步骤目前以注释形式留在 workflow 中，配置证书后再启用。
+
 ---
 
 ## 7. 打包前注意事项（必读）
@@ -177,7 +199,7 @@ pnpm tauri build
 | `ffprobe-aarch64-apple-darwin` | ✅ ffprobe 9.1（动态链接，本机开发可用） |
 | `deno-aarch64-apple-darwin` | ✅ deno 2.9.9 |
 
-x86_64 / Windows / Linux 的 sidecar **不在本地保留**，由 GitHub Actions 在打包前按目标平台下载并放入 `binaries/`。本地只跑 `pnpm tauri dev` 时无需关心。
+x86_64 / Windows / Linux 的 sidecar **不在本地保留**，由 GitHub Actions 在打包前按目标平台下载并放入 `binaries/`。本地只跑 `pnpm tauri dev` 时无需关心。CI 下载的 ffmpeg / ffprobe 是静态版，会覆盖本地的动态版。
 
 ### 7.2 ⚠️ ffmpeg / ffprobe 必须换成静态构建（关键）
 
@@ -192,15 +214,17 @@ x86_64 / Windows / Linux 的 sidecar **不在本地保留**，由 GitHub Actions
 - **本机开发**：完全正常，能合并音视频。
 - **打包分发**：用户机器上没有这些 Homebrew 库，合并音视频会失败。
 
-打包前用静态构建替换（文件名保持不变）：
+CI 打包统一使用 `eugeneware/ffmpeg-static` 的 `b6.1.1` 静态构建（macOS arm64/x64、Windows x64、Linux x64 全覆盖），由 `scripts/prepare-binaries.mjs` 自动下载，无需手动替换。
 
-| 平台 | 静态构建来源 |
+若临时在本机执行 `pnpm tauri build`，需自行把 `binaries/` 中对应平台的 ffmpeg / ffprobe 换成静态版：
+
+| 平台 | 本地静态构建来源 |
 |---|---|
-| macOS | evermeet.cx |
-| Windows | gyan.dev（essentials / full 静态包） |
+| macOS | evermeet.cx / osxexperts.net |
+| Windows | gyan.dev（essentials 静态包） |
 | Linux | johnvansickle.com |
 
-替换后用 `otool -L <文件>` 检查，输出里不应再出现 `/opt/homebrew` 等本机路径。
+替换后用 `otool -L <文件>`（macOS）检查，输出里不应再出现 `/opt/homebrew` 等本机路径。
 
 ### 7.3 授权与合规
 

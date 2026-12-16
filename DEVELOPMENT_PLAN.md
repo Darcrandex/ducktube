@@ -221,7 +221,7 @@ YouTube 已完成一轮底层反爬架构升级，主要变化与应对：
 | Windows | NSIS / MSI 安装包 | 需处理 SmartScreen 签名 |
 | Linux | AppImage / deb | 注意 sidecar 执行权限 |
 
-建议在 CI 中配置矩阵构建，自动产出三平台安装包。
+已落地 `.github/workflows/release.yml`：推送 `v*` 标签后按矩阵构建四个目标，CI 先下载对应平台 sidecar 再打包，产物上传到草稿 Release。签名与公证需配置证书后启用（workflow 中已留注释位置）。
 
 ---
 

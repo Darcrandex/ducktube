@@ -4,6 +4,7 @@ node_modules/
 # build output
 dist/
 out/
+.tmp-binaries/
 
 # Tauri build output
 src-tauri/target/
