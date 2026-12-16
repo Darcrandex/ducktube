@@ -1,0 +1,512 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
+
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::ShellExt;
+
+use crate::error::AppResult;
+use crate::models::{
+    AppSettings, DownloadRequest, ProgressPayload, TaskStatus, VideoFormat, VideoInfo,
+};
+
+const PROGRESS_PREFIX: &str = "FOUTUBE|";
+// 下载完成、文件移动到最终位置后由 yt-dlp 打印的真实路径，用独立前缀与进度输出区分。
+const FILE_PREFIX: &str = "FOUTUBEFile|";
+
+fn concurrency_limit(settings: &AppSettings) -> usize {
+    settings.concurrent_downloads.max(1) as usize
+}
+
+// 等待并发槽位的任务，连同当时的设置快照一起排队，避免轮到它时设置已变化。
+pub struct PendingDownload {
+    pub req: DownloadRequest,
+    pub settings: AppSettings,
+}
+
+pub struct DownloadState {
+    pub children: Mutex<HashMap<String, CommandChild>>,
+    pub requests: Mutex<HashMap<String, DownloadRequest>>,
+    // 记录被主动取消的任务，使 Terminated 事件能区分「取消」与「失败」。
+    pub canceled: Mutex<HashSet<String>>,
+    // 超过并发上限时等待启动的任务。
+    pub pending: Mutex<VecDeque<PendingDownload>>,
+    // 串行化「检查槽位 + 入队/启动」，避免并发请求同时抢占同一个空位。
+    pub admission: Mutex<()>,
+}
+
+impl Default for DownloadState {
+    fn default() -> Self {
+        Self {
+            children: Mutex::new(HashMap::new()),
+            requests: Mutex::new(HashMap::new()),
+            canceled: Mutex::new(HashSet::new()),
+            pending: Mutex::new(VecDeque::new()),
+            admission: Mutex::new(()),
+        }
+    }
+}
+
+fn json_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(|x| x.as_str()).map(str::to_string)
+}
+
+fn json_f64(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(|x| x.as_num_or_str())
+}
+
+trait NumOrStr {
+    fn as_num_or_str(&self) -> Option<f64>;
+}
+
+impl NumOrStr for Value {
+    fn as_num_or_str(&self) -> Option<f64> {
+        if let Some(n) = self.as_f64() {
+            return Some(n);
+        }
+        self.as_str().and_then(|s| s.parse::<f64>().ok())
+    }
+}
+
+fn build_parse_args(url: &str, settings: &AppSettings) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+    ];
+    if let Some(client) = &settings.player_client {
+        if !client.trim().is_empty() {
+            args.push("--extractor-args".into());
+            args.push(format!("youtube:player_client={}", client));
+        }
+    }
+    if let Some(proxy) = &settings.proxy {
+        if !proxy.trim().is_empty() {
+            args.push("--proxy".into());
+            args.push(proxy.clone());
+        }
+    }
+    if let Some(browser) = &settings.cookies_browser {
+        if !browser.trim().is_empty() {
+            args.push("--cookies-from-browser".into());
+            args.push(browser.clone());
+        }
+    }
+    args.push(url.to_string());
+    args
+}
+
+pub async fn parse_url_with_app(
+    app: AppHandle,
+    url: &str,
+    settings: &AppSettings,
+) -> AppResult<VideoInfo> {
+    let args = build_parse_args(url, settings);
+    let cmd = app
+        .shell()
+        .sidecar("yt-dlp")
+        .map_err(|e| format!("找不到 yt-dlp sidecar: {}", e))?;
+
+    let output = cmd
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("启动 yt-dlp 失败: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(classify_ytdlp_error(&stderr));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: Value =
+        serde_json::from_str(stdout.trim()).map_err(|e| format!("解析 yt-dlp 输出失败: {}", e))?;
+
+    let empty: Vec<Value> = Vec::new();
+    let formats = value
+        .get("formats")
+        .and_then(|f| f.as_array())
+        .unwrap_or(&empty)
+        .iter()
+        .map(|f| VideoFormat {
+            format_id: json_str(f, "format_id").unwrap_or_default(),
+            ext: json_str(f, "ext").unwrap_or_default(),
+            resolution: json_str(f, "resolution"),
+            fps: json_f64(f, "fps"),
+            vcodec: json_str(f, "vcodec").unwrap_or_default(),
+            acodec: json_str(f, "acodec").unwrap_or_default(),
+            filesize: json_f64(f, "filesize").map(|x| x as u64),
+            filesize_approx: json_f64(f, "filesize_approx").map(|x| x as u64),
+            tbr: json_f64(f, "tbr"),
+            height: json_f64(f, "height").map(|x| x as u64),
+            vbr: json_f64(f, "vbr"),
+            abr: json_f64(f, "abr"),
+            protocol: json_str(f, "protocol").unwrap_or_default(),
+            note: json_str(f, "format_note"),
+        })
+        .collect();
+
+    Ok(VideoInfo {
+        id: json_str(&value, "id").unwrap_or_default(),
+        title: json_str(&value, "title").unwrap_or_default(),
+        duration: json_f64(&value, "duration"),
+        thumbnail: json_str(&value, "thumbnail"),
+        uploader: json_str(&value, "uploader"),
+        web_url: json_str(&value, "webpage_url").unwrap_or_else(|| url.to_string()),
+        formats,
+    })
+}
+
+pub fn classify_ytdlp_error(stderr: &str) -> String {
+    let lower = stderr.to_lowercase();
+    if lower.contains("sign in to confirm") || lower.contains("bot") {
+        "YouTube 要求进行人机验证：请检查代理 IP，或在设置中导入浏览器 cookies。".into()
+    } else if lower.contains("po token") || lower.contains("http error 403") {
+        "请求被拒绝(403)：可能需要 PO Token 或更新下载引擎，请在设置中运行环境检测确认版本。".into()
+    } else if lower.contains("private video") || lower.contains("members-only") {
+        "该视频需要登录或会员权限：请在设置中导入浏览器 cookies。".into()
+    } else if lower.contains("unsupported url") || lower.contains("no video") {
+        "无法解析该链接：请确认链接正确且站点受支持。".into()
+    } else {
+        let first = stderr
+            .lines()
+            .filter(|l| l.trim().starts_with("ERROR:"))
+            .last()
+            .unwrap_or("下载引擎报错，请查看详细日志。");
+        format!("下载失败：{}", first.trim())
+    }
+}
+
+fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
+    let _ = app.emit("download://progress", payload);
+}
+
+/// 返回可执行文件所在目录，Tauri 会把 sidecar（ffmpeg/ffprobe）放在该目录下且用基础名命名。
+/// 传给 yt-dlp 的 --ffmpeg-location，确保打包后不依赖系统 PATH 里的 ffmpeg。
+fn sidecar_dir(app: &AppHandle) -> Option<String> {
+    let _ = app;
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .map(|d| d.to_string_lossy().to_string())
+}
+
+fn spawn_download(
+    app: AppHandle,
+    state: &DownloadState,
+    req: DownloadRequest,
+    settings: &AppSettings,
+) -> AppResult<String> {
+    let mut args: Vec<String> = vec![
+        "--newline".into(),
+        "--no-warnings".into(),
+        "--merge-output-format".into(),
+        "mp4".into(),
+        "--progress-template".into(),
+        format!("{}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s", PROGRESS_PREFIX),
+        // after_move 在文件落盘/合并完成后触发，拿到的 filepath 才是最终输出路径。
+        "--print".into(),
+        format!("after_move:{}%(filepath)s", FILE_PREFIX),
+        "-f".into(),
+        req.format_selector.clone(),
+    ];
+
+    // 用内置 sidecar 的 ffmpeg/ffprobe 合并，避免依赖系统 PATH。
+    // 注意：必须放在 -o 之前，否则会被误当作 -o 的参数值（输出模板）。
+    if let Some(dir) = sidecar_dir(&app) {
+        args.push("--ffmpeg-location".into());
+        args.push(dir);
+    }
+
+    let dir = if settings.download_dir.trim().is_empty() {
+        app.path()
+            .download_dir()
+            .map_err(|e| format!("无法获取下载目录: {}", e))?
+    } else {
+        std::path::PathBuf::from(&settings.download_dir)
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建下载目录: {}", e))?;
+
+    let template = dir
+        .join("%(title)s [%(id)s].%(ext)s")
+        .to_string_lossy()
+        .to_string();
+    // -o 必须与输出模板紧挨着，保证模板被当作 -o 的参数而不是独立 URL。
+    args.push("-o".into());
+    args.push(template);
+
+    if let Some(proxy) = &settings.proxy {
+        if !proxy.trim().is_empty() {
+            args.push("--proxy".into());
+            args.push(proxy.clone());
+        }
+    }
+    if let Some(browser) = &settings.cookies_browser {
+        if !browser.trim().is_empty() {
+            args.push("--cookies-from-browser".into());
+            args.push(browser.clone());
+        }
+    }
+    if let Some(client) = &settings.player_client {
+        if !client.trim().is_empty() {
+            args.push("--extractor-args".into());
+            args.push(format!("youtube:player_client={}", client));
+        }
+    }
+    args.push(req.url.clone());
+
+    let cmd = app
+        .shell()
+        .sidecar("yt-dlp")
+        .map_err(|e| format!("找不到 yt-dlp sidecar: {}", e))?;
+
+    let (mut rx, child) = cmd
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("启动下载失败: {}", e))?;
+
+    let task_id = req.task_id.clone();
+    state
+        .requests
+        .lock()
+        .unwrap()
+        .insert(task_id.clone(), req.clone());
+    state
+        .children
+        .lock()
+        .unwrap()
+        .insert(task_id.clone(), child);
+
+    emit_progress(
+        &app,
+        &ProgressPayload {
+            task_id: task_id.clone(),
+            status: TaskStatus::Downloading,
+            progress: 0.0,
+            speed: None,
+            eta: None,
+            error: None,
+            output_path: None,
+        },
+    );
+
+    let app_handle = app.clone();
+    let tid = task_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut last_error: Option<String> = None;
+        // after_move 打印的最终文件路径（合并后），下载成功时回填给前端。
+        let mut final_path: Option<String> = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                tauri_plugin_shell::process::CommandEvent::Stdout(bytes) => {
+                    let line = String::from_utf8_lossy(&bytes);
+                    if let Some(path) = line.strip_prefix(FILE_PREFIX) {
+                        let path = path.trim();
+                        if !path.is_empty() {
+                            final_path = Some(path.to_string());
+                        }
+                    } else if let Some(data) = line.strip_prefix(PROGRESS_PREFIX) {
+                        let parts: Vec<&str> = data.trim().split('|').collect();
+                        if parts.len() >= 4 {
+                            let downloaded = parts[0].parse::<f64>().unwrap_or(0.0);
+                            let total = parts[1].parse::<f64>().unwrap_or(0.0);
+                            let speed = parts[2].parse::<f64>().ok().filter(|v| *v > 0.0);
+                            let eta = parts[3].parse::<f64>().ok();
+                            let progress = if total > 0.0 {
+                                (downloaded / total) * 100.0
+                            } else {
+                                0.0
+                            };
+                            emit_progress(
+                                &app_handle,
+                                &ProgressPayload {
+                                    task_id: tid.clone(),
+                                    status: TaskStatus::Downloading,
+                                    progress,
+                                    speed,
+                                    eta,
+                                    error: None,
+                                    output_path: None,
+                                },
+                            );
+                        }
+                    }
+                }
+                tauri_plugin_shell::process::CommandEvent::Stderr(bytes) => {
+                    let line = String::from_utf8_lossy(&bytes);
+                    if line.contains("ERROR:") {
+                        last_error = Some(classify_ytdlp_error(&line));
+                    }
+                }
+                tauri_plugin_shell::process::CommandEvent::Terminated(payload) => {
+                    let ok = payload.code.unwrap_or(-1) == 0;
+                    let was_canceled = app_handle
+                        .state::<DownloadState>()
+                        .canceled
+                        .lock()
+                        .unwrap()
+                        .remove(&tid);
+                    let status = if was_canceled {
+                        TaskStatus::Canceled
+                    } else if ok {
+                        TaskStatus::Completed
+                    } else {
+                        TaskStatus::Failed
+                    };
+                    {
+                        let st = app_handle.state::<DownloadState>();
+                        st.children.lock().unwrap().remove(&tid);
+                        st.requests.lock().unwrap().remove(&tid);
+                    }
+                    emit_progress(
+                        &app_handle,
+                        &ProgressPayload {
+                            task_id: tid.clone(),
+                            status: status.clone(),
+                            progress: if ok { 100.0 } else { 0.0 },
+                            speed: None,
+                            eta: None,
+                            error: if ok || was_canceled {
+                                None
+                            } else {
+                                last_error.clone()
+                            },
+                            output_path: if ok { final_path.clone() } else { None },
+                        },
+                    );
+                    // 释放槽位后立刻补位，让并发数设置持续生效。
+                    drain_pending(&app_handle);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    Ok(task_id)
+}
+
+/// 按设置的并发上限启动任务；超出上限时进入等待队列。
+pub fn start_download(
+    app: AppHandle,
+    state: &DownloadState,
+    req: DownloadRequest,
+    settings: &AppSettings,
+) -> AppResult<String> {
+    let task_id = req.task_id.clone();
+    let limit = concurrency_limit(settings);
+    let _guard = state.admission.lock().unwrap();
+    let can_start = {
+        let children = state.children.lock().unwrap();
+        let pending = state.pending.lock().unwrap();
+        children.len() < limit && pending.is_empty()
+    };
+    if can_start {
+        spawn_download(app, state, req, settings)
+    } else {
+        state.pending.lock().unwrap().push_back(PendingDownload {
+            req,
+            settings: settings.clone(),
+        });
+        emit_progress(
+            &app,
+            &ProgressPayload {
+                task_id: task_id.clone(),
+                status: TaskStatus::Queued,
+                progress: 0.0,
+                speed: None,
+                eta: None,
+                error: None,
+                output_path: None,
+            },
+        );
+        Ok(task_id)
+    }
+}
+
+/// 从等待队列中尽可能多地启动任务，直到达到并发上限。
+pub(crate) fn drain_pending(app: &AppHandle) {
+    let state = app.state::<DownloadState>();
+    let _guard = state.admission.lock().unwrap();
+    let current = app
+        .state::<std::sync::Mutex<AppSettings>>()
+        .lock()
+        .unwrap()
+        .clone();
+    let limit = concurrency_limit(&current);
+
+    loop {
+        let running = state.children.lock().unwrap().len();
+        if running >= limit {
+            break;
+        }
+        let next = state.pending.lock().unwrap().pop_front();
+        let Some(pending) = next else { break };
+        let task_id = pending.req.task_id.clone();
+        if let Err(e) = spawn_download(app.clone(), &state, pending.req, &pending.settings) {
+            emit_progress(
+                app,
+                &ProgressPayload {
+                    task_id,
+                    status: TaskStatus::Failed,
+                    progress: 0.0,
+                    speed: None,
+                    eta: None,
+                    error: Some(format!("启动下载失败: {}", e)),
+                    output_path: None,
+                },
+            );
+        }
+    }
+}
+
+/// 从等待队列移除指定任务；返回是否命中。
+pub(crate) fn remove_pending(state: &DownloadState, task_id: &str) -> bool {
+    let _guard = state.admission.lock().unwrap();
+    let mut pending = state.pending.lock().unwrap();
+    if let Some(index) = pending.iter().position(|p| p.req.task_id == task_id) {
+        pending.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+/// 取消任务：等待中的任务直接上报 Canceled；运行中的任务交给 Terminated 上报。
+pub fn cancel_download(app: &AppHandle, state: &DownloadState, task_id: &str) -> AppResult<()> {
+    state.requests.lock().unwrap().remove(task_id);
+    if remove_pending(state, task_id) {
+        emit_progress(
+            app,
+            &ProgressPayload {
+                task_id: task_id.to_string(),
+                status: TaskStatus::Canceled,
+                progress: 0.0,
+                speed: None,
+                eta: None,
+                error: None,
+                output_path: None,
+            },
+        );
+    }
+    stop_child(state, task_id)
+}
+
+pub fn stop_child(state: &DownloadState, task_id: &str) -> AppResult<()> {
+    // 锁顺序与 retry_download 保持一致，避免并发取消/重试时互相等待。
+    let mut canceled = state.canceled.lock().unwrap();
+    let mut children = state.children.lock().unwrap();
+    match children.remove(task_id) {
+        Some(child) => {
+            // 标记为主动取消；Terminated 事件据此上报 Canceled 而非 Failed。
+            canceled.insert(task_id.to_string());
+            child.kill().map_err(|e| format!("终止进程失败: {}", e))
+        }
+        None => {
+            // 进程已不存在：清理残留标记，避免影响下一次重试。
+            canceled.remove(task_id);
+            Ok(())
+        }
+    }
+}

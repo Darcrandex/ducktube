@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+out/
+
+# Tauri build output
+src-tauri/target/
+
+# sidecar binaries（体积大，按需自行放置，不纳入版本控制）
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
+
+# logs
+*.log
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

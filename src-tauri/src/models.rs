@@ -1,0 +1,127 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFormat {
+    pub format_id: String,
+    pub ext: String,
+    pub resolution: Option<String>,
+    pub fps: Option<f64>,
+    pub vcodec: String,
+    pub acodec: String,
+    pub filesize: Option<u64>,
+    pub filesize_approx: Option<u64>,
+    pub tbr: Option<f64>,
+    pub height: Option<u64>,
+    pub vbr: Option<f64>,
+    pub abr: Option<f64>,
+    pub protocol: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInfo {
+    pub id: String,
+    pub title: String,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+    pub uploader: Option<String>,
+    pub web_url: String,
+    pub formats: Vec<VideoFormat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Queued,
+    Downloading,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressPayload {
+    pub task_id: String,
+    pub status: TaskStatus,
+    pub progress: f64,
+    pub speed: Option<f64>,
+    pub eta: Option<f64>,
+    pub error: Option<String>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub download_dir: String,
+    pub cookies_browser: Option<String>,
+    pub proxy: Option<String>,
+    pub player_client: Option<String>,
+    pub concurrent_downloads: u32,
+    pub theme: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            download_dir: String::new(),
+            cookies_browser: None,
+            proxy: None,
+            player_client: None,
+            concurrent_downloads: 2,
+            theme: "system".into(),
+        }
+    }
+}
+
+// 供前端"浏览器下拉选择"展示：value 传给 yt-dlp 的 --cookies-from-browser。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInfo {
+    pub value: String,
+    pub label: String,
+    pub installed: bool,
+}
+
+// 一键环境检测：单项结果的状态。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Ok,
+    Warn,
+    Error,
+    Skip,
+}
+
+// 一键环境检测：单个检查项。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    pub id: String,
+    pub label: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+// 一键环境检测：完整报告。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsReport {
+    pub checks: Vec<CheckResult>,
+    // 汇总状态：只要有一项 error 即为 error，否则有 warn 为 warn，全 ok 为 ok。
+    pub overall: CheckStatus,
+}
+
+// 该结构是前端 invoke 传参的反序列化契约，部分字段供 UI 展示，Rust 侧暂不读取。
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    pub task_id: String,
+    pub url: String,
+    pub title: String,
+    pub format_selector: String,
+    pub thumbnail: Option<String>,
+}

@@ -1,0 +1,249 @@
+# 构建与运行指南
+
+> 面向本地开发与打包。执行前请确认已按第 1 节配好环境。
+
+---
+
+## 1. 环境要求
+
+| 依赖 | 版本要求 | 说明 |
+|---|---|---|
+| Node.js | ≥ 18 | 前端构建 |
+| pnpm | 11.5.0 | 项目已锁定，不要用 npm |
+| Rust / rustc | **≥ 1.94** | Tauri 2.13 与 dialog 插件的要求，低于此版本无法编译 |
+| Xcode Command Line Tools | macOS 必需 | `xcode-select --install` |
+| WebView2 | Windows 必需 | Win10/11 一般已预装 |
+
+当前项目代码骨架已就绪，**唯一常见的启动失败原因是 Rust 版本过低**（若机器是 1.88 会报 `rustc is not supported`）。
+
+### 检查版本
+
+```bash
+node --version
+pnpm --version
+rustc --version
+```
+
+### 升级 Rust
+
+```bash
+rustup update stable
+rustc --version   # 确认 ≥ 1.94
+```
+
+国内网络较慢时，可先设镜像：
+
+```bash
+export RUSTUP_DIST_SERVER=https://rsproxy.cn
+export RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
+rustup update stable
+```
+
+---
+
+## 2. 安装前端依赖
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+pnpm install
+```
+
+> 包管理器统一用 pnpm。不要运行 `npm install`，也不要重新生成 `package-lock.json`。
+
+---
+
+## 3. 编译检查（验证后端代码）
+
+首次编译会拉取并编译数百个 crate，耗时 5–15 分钟属正常。
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri
+cargo check
+```
+
+看到 `Finished` 即表示后端代码编译通过。若报错：
+
+- 报 `rustc X is not supported` → 回到第 1 节升级 Rust。
+- 报 Rust 代码编译错误 → 记录完整报错反馈给开发者。
+
+---
+
+## 4. 本地运行
+
+### 方式 A：一条命令（推荐）
+
+`tauri.conf.json` 已配置 `beforeDevCommand`，会自动拉起前端开发服务器：
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+pnpm tauri dev
+```
+
+### 方式 B：两个终端分别运行
+
+终端 A（前端，端口 5173）：
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+pnpm dev
+```
+
+终端 B（桌面应用）：
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+pnpm tauri dev
+```
+
+---
+
+## 5. 放入 sidecar 二进制
+
+`src-tauri/binaries/` 目前只有占位文件。**没有这些二进制时界面能打开，但点击解析/下载会失败。**
+
+### 命名规则
+
+```
+<工具名>-<target-triple>[.exe]
+```
+
+`tauri.conf.json` 与代码中均用不带后缀的基础名引用（`yt-dlp`、`ffmpeg`、`ffprobe`、`deno`）。
+
+### 需要的工具
+
+| 工具 | 用途 | 缺失后果 |
+|---|---|---|
+| `yt-dlp` | 解析与下载引擎 | 核心功能不可用 |
+| `ffmpeg` / `ffprobe` | 音视频合流、元数据 | 无法合并音视频、只能拿到单轨 |
+| `deno` | JS 运行时（yt-dlp-ejs） | 可能只能拿到低清晰度或 403 |
+
+### 目标平台三元组
+
+| 平台 | target triple |
+|---|---|
+| macOS Intel | `x86_64-apple-darwin` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| Windows x64 | `x86_64-pc-windows-msvc`（文件名加 `.exe`） |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` |
+
+可用 `rustc --print host-tuple` 查看当前机器应使用的后缀。
+
+### 示例：macOS Apple Silicon 放入 yt-dlp
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri/binaries
+
+curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos \
+  -o yt-dlp-aarch64-apple-darwin
+chmod +x yt-dlp-aarch64-apple-darwin
+
+cp yt-dlp-aarch64-apple-darwin yt-dlp-x86_64-apple-darwin
+chmod +x yt-dlp-x86_64-apple-darwin
+```
+
+> yt-dlp 官方 `yt-dlp_macos` 是 universal 二进制，复制成两份分别命名即可。
+> ffmpeg / ffprobe 需自行准备各平台构建（macOS 用 evermeet.cx，Windows 用 gyan.dev，Linux 用 johnvansickle.com）；deno 从 GitHub Releases 取对应 triple 的包。
+
+注意：`binaries/` 下的可执行文件已在 `.gitignore` 中排除，不会提交到仓库。
+
+---
+
+## 6. 打包发布
+
+`tauri.conf.json` 中 `bundle.targets` 已配置为 `dmg`/`app`（macOS）、`nsis`（Windows）、`deb`/`appimage`（Linux）。
+
+```bash
+cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+pnpm tauri build
+```
+
+产物位于 `src-tauri/target/release/bundle/`。
+
+- macOS：需开发者签名与公证，否则用户需手动解除隔离。
+- Windows：建议代码签名以规避 SmartScreen 提示。
+- Linux：注意 sidecar 需保留可执行权限。
+
+---
+
+## 7. 打包前注意事项（必读）
+
+> 本机开发可以直接跑，但**打包分发前**必须逐项确认以下内容，否则用户拿到的安装包会下载失败。
+
+### 7.1 当前 binaries 状态与缺口
+
+本机（arm64）开发所需的 5 个文件已齐全且可执行：
+
+| 文件 | 状态 |
+|---|---|
+| `yt-dlp-aarch64-apple-darwin` / `yt-dlp-x86_64-apple-darwin` | ✅ universal，两份内容相同 |
+| `ffmpeg-aarch64-apple-darwin` | ✅ ffmpeg 9.1 |
+| `ffprobe-aarch64-apple-darwin` | ✅ ffprobe 9.1 |
+| `deno-aarch64-apple-darwin` | ✅ deno 2.9.9 |
+
+打包 **Intel 版 / Universal 版** 前还需补齐 3 个 x86_64 文件：
+
+```text
+ffmpeg-x86_64-apple-darwin
+ffprobe-x86_64-apple-darwin
+deno-x86_64-apple-darwin
+```
+
+只在这台 arm64 Mac 上开发、跑 `pnpm tauri dev` 时可以不管；执行 `pnpm tauri build` 出多架构包前必须补齐。
+
+### 7.2 ⚠️ ffmpeg / ffprobe 必须换成静态构建（关键）
+
+当前 `binaries/` 中的 ffmpeg / ffprobe 是从 Homebrew 复制的**动态链接版**，依赖本机路径：
+
+```text
+/opt/homebrew/Cellar/ffmpeg/9.1_1/lib/libavcodec.63.dylib
+/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib
+...
+```
+
+- **本机开发**：完全正常，能合并音视频。
+- **打包分发**：用户机器上没有这些 Homebrew 库，合并音视频会失败。
+
+打包前用静态构建替换（文件名保持不变）：
+
+| 平台 | 静态构建来源 |
+|---|---|
+| macOS | evermeet.cx |
+| Windows | gyan.dev（essentials / full 静态包） |
+| Linux | johnvansickle.com |
+
+替换后用 `otool -L <文件>` 检查，输出里不应再出现 `/opt/homebrew` 等本机路径。
+
+### 7.3 授权与合规
+
+- **yt-dlp**：源码 / wheel 为 Unlicense，但官方 PyInstaller 独立二进制含 GPLv3 代码。随应用分发独立二进制需遵守 GPLv3 并附许可说明。
+- **ffmpeg**：按 LGPL / GPL 构建版本分别处理许可义务。
+- **产品边界**：仅用于下载用户有权访问的内容，不内置绕过付费墙 / DRM 的能力。
+
+### 7.4 签名与公证
+
+macOS 需开发者签名 + 公证（否则用户需手动解除隔离）；Windows 建议代码签名规避 SmartScreen 提示。操作见第 6 节。
+
+---
+
+## 8. 常见问题
+
+**Q：`failed to watch .../Cargo.toml: No path was found`**
+A：Rust 后端骨架缺失。当前已补齐 `Cargo.toml`、`build.rs`、`src/` 等文件；若仍出现，确认目录位于 `src-tauri/` 下。
+
+**Q：`rustc 1.88.0 is not supported`**
+A：升级 Rust 到 ≥ 1.92（第 1 节）。这是目前最主要的启动失败原因。
+
+**Q：界面能开，但解析链接报错**
+A：检查 `binaries/` 是否放入了对应平台的 yt-dlp；再看报错是否与反爬有关（403 / 人机验证），可在设置里配置代理、cookies 或 player client。
+
+**Q：`ERR_PNPM_IGNORED_BUILDS`**
+A：pnpm 11 的构建脚本安全策略。`pnpm-workspace.yaml` 已将 esbuild 设为 `false`，正常运行不会触发；如重装后出现，执行 `pnpm approve-builds` 选择允许。
+
+---
+
+## 附：当前项目约定
+
+- 前端：`pnpm dev` / `pnpm build`
+- 桌面：`pnpm tauri dev` / `pnpm tauri build`
+- 包管理器：**pnpm 11.5.0**（禁用 npm）
+- 详细方案见 `DEVELOPMENT_PLAN.md`
