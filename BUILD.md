@@ -99,7 +99,7 @@ pnpm tauri dev
 
 ## 5. 放入 sidecar 二进制
 
-`src-tauri/binaries/` 目前只有占位文件。**没有这些二进制时界面能打开，但点击解析/下载会失败。**
+开发阶段本机只需保留**当前平台**的一套 sidecar。其他平台的二进制不需要放在本地，CI 会在构建前按目标平台自动准备。**没有当前平台的二进制时界面能打开，但点击解析/下载会失败。**
 
 ### 命名规则
 
@@ -136,12 +136,9 @@ cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri/binaries
 curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos \
   -o yt-dlp-aarch64-apple-darwin
 chmod +x yt-dlp-aarch64-apple-darwin
-
-cp yt-dlp-aarch64-apple-darwin yt-dlp-x86_64-apple-darwin
-chmod +x yt-dlp-x86_64-apple-darwin
 ```
 
-> yt-dlp 官方 `yt-dlp_macos` 是 universal 二进制，复制成两份分别命名即可。
+> yt-dlp 官方 `yt-dlp_macos` 是 universal 二进制，当前 arm64 开发只需保留 `yt-dlp-aarch64-apple-darwin` 这一份；x86_64 / Windows / Linux 版本由 CI 在打包前按需下载，不需要本地复制。
 > ffmpeg / ffprobe 需自行准备各平台构建（macOS 用 evermeet.cx，Windows 用 gyan.dev，Linux 用 johnvansickle.com）；deno 从 GitHub Releases 取对应 triple 的包。
 
 注意：`binaries/` 下的可执行文件已在 `.gitignore` 中排除，不会提交到仓库。
@@ -171,24 +168,16 @@ pnpm tauri build
 
 ### 7.1 当前 binaries 状态与缺口
 
-本机（arm64）开发所需的 5 个文件已齐全且可执行：
+本机（arm64）开发所需的 4 个文件已齐全且可执行：
 
 | 文件 | 状态 |
 |---|---|
-| `yt-dlp-aarch64-apple-darwin` / `yt-dlp-x86_64-apple-darwin` | ✅ universal，两份内容相同 |
-| `ffmpeg-aarch64-apple-darwin` | ✅ ffmpeg 9.1 |
-| `ffprobe-aarch64-apple-darwin` | ✅ ffprobe 9.1 |
+| `yt-dlp-aarch64-apple-darwin` | ✅ universal，含 x86_64 / arm64 两种架构 |
+| `ffmpeg-aarch64-apple-darwin` | ✅ ffmpeg 9.1（动态链接，本机开发可用） |
+| `ffprobe-aarch64-apple-darwin` | ✅ ffprobe 9.1（动态链接，本机开发可用） |
 | `deno-aarch64-apple-darwin` | ✅ deno 2.9.9 |
 
-打包 **Intel 版 / Universal 版** 前还需补齐 3 个 x86_64 文件：
-
-```text
-ffmpeg-x86_64-apple-darwin
-ffprobe-x86_64-apple-darwin
-deno-x86_64-apple-darwin
-```
-
-只在这台 arm64 Mac 上开发、跑 `pnpm tauri dev` 时可以不管；执行 `pnpm tauri build` 出多架构包前必须补齐。
+x86_64 / Windows / Linux 的 sidecar **不在本地保留**，由 GitHub Actions 在打包前按目标平台下载并放入 `binaries/`。本地只跑 `pnpm tauri dev` 时无需关心。
 
 ### 7.2 ⚠️ ffmpeg / ffprobe 必须换成静态构建（关键）
 
