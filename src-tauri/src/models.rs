@@ -115,6 +115,17 @@ pub struct DiagnosticsReport {
     pub overall: CheckStatus,
 }
 
+// 一键获取 Cookies：选中的浏览器及统计结果。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieFetchResult {
+    pub browser: String,
+    pub label: String,
+    pub cookie_count: usize,
+    pub youtube_cookie_count: usize,
+    pub logged_in: bool,
+}
+
 // 该结构是前端 invoke 传参的反序列化契约，部分字段供 UI 展示，Rust 侧暂不读取。
 #[allow(dead_code)]
 #[derive(Debug, Clone)]

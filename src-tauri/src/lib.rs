@@ -1,5 +1,6 @@
 mod browsers;
 mod commands;
+mod cookies;
 mod diagnostics;
 mod downloader;
 mod error;
@@ -31,6 +32,7 @@ pub fn run() {
             commands::save_settings,
             commands::list_browsers,
             commands::run_diagnostics,
+            commands::fetch_cookies,
             commands::open_path,
         ])
         .run(tauri::generate_context!())

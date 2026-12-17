@@ -1,10 +1,13 @@
 use tauri::{AppHandle, State};
 
 use crate::browsers;
+use crate::cookies;
 use crate::diagnostics;
 use crate::downloader::{self, DownloadState};
 use crate::error::AppResult;
-use crate::models::{AppSettings, BrowserInfo, DiagnosticsReport, DownloadRequest, VideoInfo};
+use crate::models::{
+    AppSettings, BrowserInfo, CookieFetchResult, DiagnosticsReport, DownloadRequest, VideoInfo,
+};
 use crate::store;
 
 #[tauri::command]
@@ -104,13 +107,30 @@ pub fn list_browsers() -> AppResult<Vec<BrowserInfo>> {
     Ok(browsers::detect_browsers())
 }
 
+// 使用前端传入的当前设置做试下载，避免测试与界面上尚未保存的配置不一致。
 #[tauri::command]
 pub async fn run_diagnostics(
     app: tauri::AppHandle,
-    settings: State<'_, std::sync::Mutex<AppSettings>>,
+    settings: AppSettings,
 ) -> AppResult<DiagnosticsReport> {
-    let current = settings.lock().unwrap().clone();
-    diagnostics::run_diagnostics(app, current).await
+    diagnostics::run_diagnostics(app, settings).await
+}
+
+// 扫描浏览器中的 YouTube Cookies，并把命中的浏览器自动设为当前 Cookies 来源。
+#[tauri::command]
+pub async fn fetch_cookies(
+    app: AppHandle,
+    state: State<'_, std::sync::Mutex<AppSettings>>,
+) -> AppResult<CookieFetchResult> {
+    let result = cookies::auto_fetch_cookies(&app).await?;
+    {
+        // 先落盘成功后再更新内存状态，避免保存失败时内存与 settings.json 不一致。
+        let mut next = state.lock().unwrap().clone();
+        next.cookies_browser = Some(result.browser.clone());
+        store::save_settings(&app, &next)?;
+        *state.lock().unwrap() = next;
+    }
+    Ok(result)
 }
 
 #[tauri::command]

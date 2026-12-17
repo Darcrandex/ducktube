@@ -6,6 +6,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
+use crate::browsers;
+use crate::cookies;
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, DownloadRequest, ProgressPayload, TaskStatus, VideoFormat, VideoInfo,
@@ -69,17 +71,13 @@ impl NumOrStr for Value {
     }
 }
 
-fn build_parse_args(url: &str, settings: &AppSettings) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "--dump-single-json".into(),
-        "--no-playlist".into(),
-        "--no-warnings".into(),
-    ];
-    if let Some(client) = &settings.player_client {
-        if !client.trim().is_empty() {
-            args.push("--extractor-args".into());
-            args.push(format!("youtube:player_client={}", client));
-        }
+/// 追加代理、浏览器 Cookies、player_client 与内置 JS 运行时参数；解析、下载与试下载共用同一套请求配置。
+pub(crate) fn push_request_args(app: &AppHandle, args: &mut Vec<String>, settings: &AppSettings) {
+    // 明确指定随应用分发的 deno，避免 yt-dlp 在 PATH 中找不到 JS 运行时，
+    // 导致 YouTube 签名挑战失败而误报视频不可用 / 403。
+    if let Some(dir) = sidecar_dir(app) {
+        args.push("--js-runtimes".into());
+        args.push(format!("deno:{}", dir));
     }
     if let Some(proxy) = &settings.proxy {
         if !proxy.trim().is_empty() {
@@ -93,6 +91,21 @@ fn build_parse_args(url: &str, settings: &AppSettings) -> Vec<String> {
             args.push(browser.clone());
         }
     }
+    if let Some(client) = &settings.player_client {
+        if !client.trim().is_empty() {
+            args.push("--extractor-args".into());
+            args.push(format!("youtube:player_client={}", client));
+        }
+    }
+}
+
+fn build_parse_args(app: &AppHandle, url: &str, settings: &AppSettings) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+    ];
+    push_request_args(app, &mut args, settings);
     args.push(url.to_string());
     args
 }
@@ -102,7 +115,7 @@ pub async fn parse_url_with_app(
     url: &str,
     settings: &AppSettings,
 ) -> AppResult<VideoInfo> {
-    let args = build_parse_args(url, settings);
+    let args = build_parse_args(&app, url, settings);
     let cmd = app
         .shell()
         .sidecar("yt-dlp")
@@ -168,6 +181,14 @@ pub fn classify_ytdlp_error(stderr: &str) -> String {
         "该视频需要登录或会员权限：请在设置中导入浏览器 cookies。".into()
     } else if lower.contains("unsupported url") || lower.contains("no video") {
         "无法解析该链接：请确认链接正确且站点受支持。".into()
+    } else if lower.contains("video is unavailable")
+        || lower.contains("video unavailable")
+        || lower.contains("video has been removed")
+        || lower.contains("this video is not available")
+    {
+        "该视频不可用：可能已被删除、设为私享、受地区或登录限制，或当前网络 / Cookies 无法访问。请换一个视频链接重试。".into()
+    } else if let Some(msg) = classify_cookie_error(stderr) {
+        msg
     } else {
         let first = stderr
             .lines()
@@ -178,13 +199,55 @@ pub fn classify_ytdlp_error(stderr: &str) -> String {
     }
 }
 
+/// 判断是否为读取浏览器 Cookies 失败，并生成可操作的中文提示。
+/// 典型原文：`ERROR: could not find chromium cookies database in "C:\Users\...\Chromium\User Data"`
+fn classify_cookie_error(stderr: &str) -> Option<String> {
+    let lower = stderr.to_lowercase();
+    if !cookies::is_cookie_error_text(&lower) {
+        return None;
+    }
+
+    let error_line = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("ERROR:"))
+        .last()
+        .unwrap_or("");
+
+    // 从 "could not find <browser> cookies database" 中提取浏览器名并映射为展示名。
+    let browser_key = lower
+        .split("could not find ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or("");
+    let browser = browsers::display_name(browser_key);
+
+    if lower.contains("cookies database") {
+        let dir = error_line
+            .split(" in \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .map(|d| format!("（{}）", d))
+            .unwrap_or_default();
+        return Some(format!(
+            "读取浏览器 Cookies 失败：未找到 {} 的 Cookies 数据库{}。请确认已安装该浏览器并至少启动登录过一次；或在设置中改选实际登录 YouTube 的浏览器，或选择“不使用 Cookies”。",
+            browser, dir
+        ));
+    }
+
+    Some(format!(
+        "读取浏览器 Cookies 失败：无法解密或访问 {} 的 Cookies。请确认浏览器已登录、未被其他程序占用，必要时关闭浏览器后重试，或在设置中改选其他浏览器 / 不使用 Cookies。",
+        browser
+    ))
+}
+
 fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
     let _ = app.emit("download://progress", payload);
 }
 
 /// 返回可执行文件所在目录，Tauri 会把 sidecar（ffmpeg/ffprobe）放在该目录下且用基础名命名。
 /// 传给 yt-dlp 的 --ffmpeg-location，确保打包后不依赖系统 PATH 里的 ffmpeg。
-fn sidecar_dir(app: &AppHandle) -> Option<String> {
+pub(crate) fn sidecar_dir(app: &AppHandle) -> Option<String> {
     let _ = app;
     std::env::current_exe()
         .ok()
@@ -236,24 +299,7 @@ fn spawn_download(
     args.push("-o".into());
     args.push(template);
 
-    if let Some(proxy) = &settings.proxy {
-        if !proxy.trim().is_empty() {
-            args.push("--proxy".into());
-            args.push(proxy.clone());
-        }
-    }
-    if let Some(browser) = &settings.cookies_browser {
-        if !browser.trim().is_empty() {
-            args.push("--cookies-from-browser".into());
-            args.push(browser.clone());
-        }
-    }
-    if let Some(client) = &settings.player_client {
-        if !client.trim().is_empty() {
-            args.push("--extractor-args".into());
-            args.push(format!("youtube:player_client={}", client));
-        }
-    }
+    push_request_args(&app, &mut args, settings);
     args.push(req.url.clone());
 
     let cmd = app
@@ -508,5 +554,44 @@ pub fn stop_child(state: &DownloadState, task_id: &str) -> AppResult<()> {
             canceled.remove(task_id);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_cookie_db_reports_browser_and_actionable_hint() {
+        let stderr = "ERROR: could not find chromium cookies database in \"C:\\\\Users\\\\WB2\\\\AppData\\\\Local\\\\Chromium\\\\User Data\"\n";
+        let msg = classify_ytdlp_error(stderr);
+        assert!(msg.contains("读取浏览器 Cookies 失败"), "msg={msg}");
+        assert!(msg.contains("Chromium"), "msg={msg}");
+        assert!(msg.contains("Chromium\\\\User Data"), "msg={msg}");
+        assert!(msg.contains("不使用 Cookies"), "msg={msg}");
+        assert!(!msg.contains("检查链接、网络"), "msg={msg}");
+    }
+
+    #[test]
+    fn cookie_decrypt_failure_is_classified() {
+        let msg =
+            classify_ytdlp_error("ERROR: Failed to decrypt with DPAPI. See help for more info");
+        assert!(msg.contains("读取浏览器 Cookies 失败"), "msg={msg}");
+        assert!(msg.contains("无法解密"), "msg={msg}");
+    }
+
+    #[test]
+    fn existing_error_classification_is_preserved() {
+        assert!(
+            classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot").contains("人机验证")
+        );
+        assert!(classify_ytdlp_error("ERROR: HTTP Error 403: Forbidden").contains("403"));
+        assert!(classify_ytdlp_error("ERROR: Private video").contains("登录或会员权限"));
+        assert!(classify_ytdlp_error("ERROR: Unsupported URL").contains("无法解析该链接"));
+        assert!(
+            classify_ytdlp_error("ERROR: [youtube] BaW_jenozKc: This video is unavailable")
+                .contains("该视频不可用")
+        );
+        assert!(classify_ytdlp_error("ERROR: something else").starts_with("下载失败："));
     }
 }

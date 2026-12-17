@@ -1,9 +1,23 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
 use crate::browsers;
+use crate::cookies;
+use crate::downloader;
 use crate::error::AppResult;
 use crate::models::{AppSettings, CheckResult, CheckStatus, DiagnosticsReport};
+
+// 真实试下载使用的公开测试短片：按顺序尝试，主视频不可用时自动切换备用。
+// 选用长期稳定、时长短的公开视频，避免因单个视频下架 / 地区受限导致误判。
+const TEST_VIDEO_URLS: &[&str] = &[
+    // 「Me at the zoo」：19 秒，YouTube 首个公开视频，长期可用。
+    "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+    // 备用：YouTube Developers Live 短片。
+    "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+];
 
 fn first_line(s: &str) -> String {
     s.lines()
@@ -47,7 +61,9 @@ async fn probe_version(app: &AppHandle, name: &str, version_arg: &str) -> (bool,
 async fn probe_cookies(app: &AppHandle, browser: &str) -> (CheckStatus, String) {
     let install_detail = match browsers::is_installed_by_value(browser) {
         Some(true) => "浏览器已安装".to_string(),
-        Some(false) => "未在标准路径检测到浏览器（如已安装可忽略）".to_string(),
+        Some(false) => {
+            "未在标准安装路径检测到该浏览器（可能未安装、装在自定义位置或从未启动）".to_string()
+        }
         None => "未知浏览器名".to_string(),
     };
 
@@ -67,18 +83,14 @@ async fn probe_cookies(app: &AppHandle, browser: &str) -> (CheckStatus, String) 
     {
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            let lower = stderr.to_lowercase();
-            let cookie_err = lower.contains("cookies database")
-                || (lower.contains("could not find") && lower.contains("cookie"))
-                || (lower.contains("failed to") && lower.contains("cookie"))
-                || lower.contains("decrypt")
-                || lower.contains("keyring")
-                || lower.contains("keychain")
-                || lower.contains("encryption key");
-            if cookie_err {
+            if cookies::is_cookie_error_text(&stderr.to_lowercase()) {
                 (
                     CheckStatus::Error,
-                    format!("{}；读取失败：{}", install_detail, first_line(&stderr)),
+                    format!(
+                        "{}；读取失败：{}。请在设置中改选实际登录 YouTube 的浏览器，或选择“不使用 Cookies”",
+                        install_detail,
+                        first_line(&stderr)
+                    ),
                 )
             } else {
                 (
@@ -113,7 +125,187 @@ fn probe_download_dir(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, 
     }
 }
 
-/// 一键环境检测：汇总引擎、依赖工具、下载目录与 Cookies 的状态。
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[unit])
+    } else {
+        format!("{:.1} {}", size, UNITS[unit])
+    }
+}
+
+/// 单个测试视频不可用时（下架 / 地区限制等）可切换备用视频；其他错误不重试。
+fn is_video_specific_failure(stderr: &str) -> bool {
+    let lower = stderr.to_lowercase();
+    lower.contains("video is unavailable")
+        || lower.contains("video unavailable")
+        || lower.contains("video has been removed")
+        || lower.contains("this video is not available")
+        || lower.contains("private video")
+        || lower.contains("members-only")
+}
+
+enum TestAttempt {
+    Ok { name: String, size: u64 },
+    VideoUnavailable(String),
+    Failed(String),
+}
+
+fn classify_test_failure(stderr: &str) -> String {
+    let msg = downloader::classify_ytdlp_error(stderr);
+    let msg = msg.strip_prefix("下载失败：").unwrap_or(&msg);
+    format!("试下载失败：{}", msg)
+}
+
+/// 使用一个测试视频地址执行一次真实的下载 + 合并，并检查产物。
+async fn attempt_test_download(
+    app: &AppHandle,
+    settings: &AppSettings,
+    tmp: &std::path::Path,
+    url: &str,
+) -> TestAttempt {
+    let mut args: Vec<String> = vec![
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+        "--socket-timeout".into(),
+        "20".into(),
+        "--retries".into(),
+        "1".into(),
+        "--extractor-retries".into(),
+        "1".into(),
+        "--merge-output-format".into(),
+        "mp4".into(),
+        // 限制到 240p 并优先音视频分离再合并，既控制体积又顺带验证 ffmpeg。
+        "-f".into(),
+        "bv*[height<=240]+ba/b[height<=240]/worst".into(),
+        "-o".into(),
+        tmp.join("selftest.%(ext)s").to_string_lossy().to_string(),
+    ];
+    if let Some(dir) = downloader::sidecar_dir(app) {
+        args.push("--ffmpeg-location".into());
+        args.push(dir);
+    }
+    downloader::push_request_args(app, &mut args, settings);
+    args.push(url.to_string());
+
+    let cmd = match app.shell().sidecar("yt-dlp") {
+        Ok(cmd) => cmd,
+        Err(e) => return TestAttempt::Failed(format!("试下载失败：无法启动 yt-dlp：{}", e)),
+    };
+    let out = match cmd.args(args).output().await {
+        Ok(out) => out,
+        Err(e) => return TestAttempt::Failed(format!("试下载失败：运行进程失败：{}", e)),
+    };
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let msg = classify_test_failure(&stderr);
+        return if is_video_specific_failure(&stderr) {
+            TestAttempt::VideoUnavailable(msg)
+        } else {
+            TestAttempt::Failed(msg)
+        };
+    }
+
+    let best = std::fs::read_dir(tmp).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_string_lossy().to_string();
+                if name.ends_with(".part") || name.ends_with(".ytdl") {
+                    return None;
+                }
+                let len = entry.metadata().ok()?.len();
+                if len == 0 {
+                    None
+                } else {
+                    Some((name, len))
+                }
+            })
+            .max_by_key(|(_, len)| *len)
+    });
+    match best {
+        Some((name, size)) => TestAttempt::Ok { name, size },
+        None => TestAttempt::Failed(
+            "试下载失败：yt-dlp 返回成功但未生成测试文件，请检查下载目录权限或引擎版本".into(),
+        ),
+    }
+}
+
+/// 按当前设置真实下载一段短视频（音视频分离并合并为 MP4），验证整条下载链路。
+async fn probe_download(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, String) {
+    let base = if settings.download_dir.trim().is_empty() {
+        match app.path().download_dir() {
+            Ok(d) => d,
+            Err(e) => return (CheckStatus::Error, format!("无法获取系统下载目录：{}", e)),
+        }
+    } else {
+        PathBuf::from(&settings.download_dir)
+    };
+    // 在目标下载目录内建立临时子目录，确保检验的正是实际写入位置。
+    let tmp = base.join(format!(".foutube-selftest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let started = Instant::now();
+    let mut outcome: Option<(CheckStatus, String)> = None;
+    for (idx, url) in TEST_VIDEO_URLS.iter().enumerate() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        if let Err(e) = std::fs::create_dir_all(&tmp) {
+            outcome = Some((
+                CheckStatus::Error,
+                format!("试下载失败：无法创建测试目录：{}", e),
+            ));
+            break;
+        }
+        match attempt_test_download(app, settings, &tmp, url).await {
+            TestAttempt::Ok { name, size } => {
+                let note = if idx > 0 {
+                    "（主测试视频不可用，已自动切换备用）"
+                } else {
+                    ""
+                };
+                outcome = Some((
+                    CheckStatus::Ok,
+                    format!(
+                        "成功下载并合并测试视频（{}，{}，耗时 {:.1}s），当前环境可以正常下载{}",
+                        name,
+                        human_size(size),
+                        started.elapsed().as_secs_f64(),
+                        note
+                    ),
+                ));
+                break;
+            }
+            TestAttempt::VideoUnavailable(msg) => {
+                if idx + 1 < TEST_VIDEO_URLS.len() {
+                    continue;
+                }
+                outcome = Some((CheckStatus::Error, msg));
+                break;
+            }
+            TestAttempt::Failed(msg) => {
+                outcome = Some((CheckStatus::Error, msg));
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    outcome.unwrap_or_else(|| {
+        (
+            CheckStatus::Error,
+            "试下载失败：没有可用的测试视频源".to_string(),
+        )
+    })
+}
+
+/// 一键环境检测：汇总引擎、依赖工具、下载目录、Cookies 状态，并真实试下载一段视频。
 pub async fn run_diagnostics(
     app: AppHandle,
     settings: AppSettings,
@@ -194,6 +386,14 @@ pub async fn run_diagnostics(
     checks.push(CheckResult {
         id: "cookies".into(),
         label: "浏览器 Cookies".into(),
+        status,
+        detail,
+    });
+
+    let (status, detail) = probe_download(&app, &settings).await;
+    checks.push(CheckResult {
+        id: "downloadTest".into(),
+        label: "试下载（真实下载并合并）".into(),
         status,
         detail,
     });

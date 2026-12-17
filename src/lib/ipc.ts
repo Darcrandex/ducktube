@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppSettings, BrowserInfo, DiagnosticsReport, ProgressPayload, VideoInfo } from "./types";
+import type {
+  AppSettings,
+  BrowserInfo,
+  CookieFetchResult,
+  DiagnosticsReport,
+  ProgressPayload,
+  VideoInfo,
+} from "./types";
 
 export const ipc = {
   parseUrl: (url: string) => invoke<VideoInfo>("parse_url", { url }),
@@ -18,7 +25,9 @@ export const ipc = {
 
   listBrowsers: () => invoke<BrowserInfo[]>("list_browsers"),
 
-  runDiagnostics: () => invoke<DiagnosticsReport>("run_diagnostics"),
+  runDiagnostics: (settings: AppSettings) => invoke<DiagnosticsReport>("run_diagnostics", { settings }),
+
+  fetchCookies: () => invoke<CookieFetchResult>("fetch_cookies"),
 
   openPath: (path: string) => invoke<void>("open_path", { path }),
 } as const;

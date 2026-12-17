@@ -78,6 +78,14 @@ export interface DiagnosticsReport {
   overall: CheckStatus;
 }
 
+export interface CookieFetchResult {
+  browser: string;
+  label: string;
+  cookieCount: number;
+  youtubeCookieCount: number;
+  loggedIn: boolean;
+}
+
 export interface AppSettings {
   downloadDir: string;
   cookiesBrowser: string | null;
