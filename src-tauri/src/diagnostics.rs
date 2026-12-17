@@ -1,71 +1,132 @@
+use std::future::Future;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::ShellExt;
+use tokio::net::TcpStream;
 
 use crate::browsers;
-use crate::cookies;
-use crate::downloader;
+use crate::cookies::{self, CookieSource};
 use crate::error::AppResult;
 use crate::models::{AppSettings, CheckResult, CheckStatus, DiagnosticsReport};
 
-// 真实试下载使用的公开测试短片：按顺序尝试，主视频不可用时自动切换备用。
-// 选用长期稳定、时长短的公开视频，避免因单个视频下架 / 地区受限导致误判。
-const TEST_VIDEO_URLS: &[&str] = &[
-    // 「Me at the zoo」：19 秒，YouTube 首个公开视频，长期可用。
-    "https://www.youtube.com/watch?v=jNQXAC9IVRw",
-    // 备用：YouTube Developers Live 短片。
-    "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-];
+// 单项检测开始时推送给前端，用于实时更新该项为「检测中」。
+const EVENT_CHECK_START: &str = "diagnostics://check-start";
+// 单项检测完成（含异常 / 超时）后推送，前端据此实时更新该项结果。
+const EVENT_CHECK_DONE: &str = "diagnostics://check-done";
 
-fn first_line(s: &str) -> String {
-    s.lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string()
+/// 一键环境检测的「检测项清单」。点击检测时对 listed 的每一项独立执行、独立判定。
+/// - blocking：该项出现 Error 时，是否判定整体「无法下载」。只有真正决定能否下载的项为 blocking。
+/// - timeout_secs：单项最长执行时间，超时即按异常处理（显示错误信息），不拖累其他项。
+struct CheckItem {
+    id: &'static str,
+    label: &'static str,
+    blocking: bool,
+    timeout_secs: u64,
 }
 
-/// 运行某个 sidecar 的版本命令，返回 (是否成功, 展示文本)。
-async fn probe_version(app: &AppHandle, name: &str, version_arg: &str) -> (bool, String) {
-    let cmd = match app.shell().sidecar(name) {
-        Ok(c) => c,
-        Err(e) => return (false, format!("sidecar 缺失或无法定位：{}", e)),
+const CHECK_ITEMS: &[CheckItem] = &[
+    CheckItem {
+        id: "network",
+        label: "网络连通性",
+        blocking: true,
+        timeout_secs: 40,
+    },
+    CheckItem {
+        id: "downloadDir",
+        label: "下载目录",
+        blocking: true,
+        timeout_secs: 10,
+    },
+    CheckItem {
+        id: "cookies",
+        label: "浏览器 Cookies（可选）",
+        blocking: false,
+        timeout_secs: 40,
+    },
+];
+
+fn check_item(id: &str) -> &'static CheckItem {
+    CHECK_ITEMS
+        .iter()
+        .find(|item| item.id == id)
+        .expect("检测项 id 必须在 CHECK_ITEMS 中登记")
+}
+
+/// 统一包装单个检测项的执行：
+/// 1) 放到独立任务中运行，捕获 panic 等内部异常；
+/// 2) 施加单项超时，超时按异常处理；
+/// 3) 无论正常 / 异常 / 超时，都产出一条带 id、label、detail 的 CheckResult，
+///    保证「出现异常时显示错误信息」，且任一检测项失败都不影响其他项继续执行。
+async fn guard_item<F>(id: &'static str, fut: F) -> CheckResult
+where
+    F: Future<Output = (CheckStatus, String)> + Send + 'static,
+{
+    let item = check_item(id);
+    guard_with_timeout(item, Duration::from_secs(item.timeout_secs), fut).await
+}
+
+/// 执行并上报单个检测项：开始时广播 start，结束后广播 done，
+/// 让前端能在检测过程中逐项实时更新 UI（含异常 / 超时结果）。
+async fn run_and_report<F>(app: &AppHandle, id: &'static str, fut: F) -> CheckResult
+where
+    F: Future<Output = (CheckStatus, String)> + Send + 'static,
+{
+    let _ = app.emit(EVENT_CHECK_START, serde_json::json!({ "id": id }));
+    let result = guard_item(id, fut).await;
+    let _ = app.emit(EVENT_CHECK_DONE, &result);
+    result
+}
+
+/// guard_item 的可注入超时版本，便于单元测试超时分支。
+async fn guard_with_timeout<F>(
+    item: &CheckItem,
+    timeout: Duration,
+    fut: F,
+) -> CheckResult
+where
+    F: Future<Output = (CheckStatus, String)> + Send + 'static,
+{
+    let handle = tokio::spawn(fut);
+    let (status, detail) = match tokio::time::timeout(timeout, handle).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(join_err)) => (
+            CheckStatus::Error,
+            format!(
+                "检测项内部异常：{}。该项已跳过，其余检测项不受影响。",
+                join_err
+            ),
+        ),
+        Err(_) => (
+            CheckStatus::Error,
+            format!(
+                "检测超时（超过 {} 秒未完成），已跳过该项；其余检测项继续进行。",
+                timeout.as_secs()
+            ),
+        ),
     };
-    match cmd.arg(version_arg).output().await {
-        Ok(out) => {
-            if out.status.success() {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let v = first_line(&stdout);
-                (
-                    true,
-                    if v.is_empty() {
-                        "可执行（未输出版本信息）".into()
-                    } else {
-                        v
-                    },
-                )
-            } else {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                (false, format!("执行失败：{}", first_line(&stderr)))
-            }
-        }
-        Err(e) => (false, format!("启动失败：{}", e)),
+    CheckResult {
+        id: item.id.into(),
+        label: item.label.into(),
+        status,
+        detail,
     }
 }
 
 /// 验证手动导入的 cookies.txt 能否被 yt-dlp 正常解析。
+/// Cookies 是可选增强项：读取失败只报 Warn，不应把「能否下载公开视频」判成阻断错误。
 async fn probe_cookie_file(app: &AppHandle, path: &str) -> (CheckStatus, String) {
+    let note = cookies::optional_note();
     if !PathBuf::from(path).is_file() {
         return (
-            CheckStatus::Error,
-            format!("Cookies 文件不存在或不可读：{}", path),
+            CheckStatus::Warn,
+            format!("Cookies 文件不存在或不可读：{}。{}", path, note),
         );
     }
     let cmd = match app.shell().sidecar("yt-dlp") {
         Ok(c) => c,
-        Err(e) => return (CheckStatus::Error, format!("无法启动 yt-dlp：{}", e)),
+        Err(e) => return (CheckStatus::Warn, format!("无法启动 yt-dlp：{}。{}", e, note)),
     };
     match cmd
         .args(["--cookies", path, "--no-warnings", "foutube-invalid-url"])
@@ -76,10 +137,11 @@ async fn probe_cookie_file(app: &AppHandle, path: &str) -> (CheckStatus, String)
             let stderr = String::from_utf8_lossy(&out.stderr);
             if cookies::is_cookie_error_text(&stderr.to_lowercase()) {
                 (
-                    CheckStatus::Error,
+                    CheckStatus::Warn,
                     format!(
-                        "Cookies 文件读取失败：{}。请用浏览器扩展重新导出 Netscape 格式的 cookies.txt。",
-                        cookies::short_reason(&stderr)
+                        "Cookies 文件读取失败：{}。请用浏览器扩展重新导出 Netscape 格式的 cookies.txt。{}",
+                        cookies::short_reason(&stderr),
+                        note
                     ),
                 )
             } else {
@@ -89,29 +151,28 @@ async fn probe_cookie_file(app: &AppHandle, path: &str) -> (CheckStatus, String)
                 )
             }
         }
-        Err(e) => (CheckStatus::Error, format!("启动 yt-dlp 失败：{}", e)),
+        Err(e) => (CheckStatus::Warn, format!("启动 yt-dlp 失败：{}。{}", e, note)),
     }
 }
 
-/// 验证当前配置的 Cookies 来源（cookies.txt 文件优先，其次浏览器）能否被 yt-dlp 真正读取。
+/// 验证当前配置的 Cookies 来源能否被 yt-dlp 真正读取。
+/// 来源解析与实际下载共用 cookies::configured_source，口径一致（文件优先，其次浏览器）。
 /// 传一个无效 URL，使 yt-dlp 只做初始化（含加载 cookies）后立即返回，
 /// 不产生网络请求：若 cookies 加载失败会给出明确错误，否则只报 Unsupported URL。
+/// 读取失败只报 Warn：Cookies 仅影响会员 / 年龄限制等内容，不阻断公开视频下载。
 async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, String) {
-    if let Some(file) = settings
-        .cookies_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return probe_cookie_file(app, file).await;
-    }
-    let browser = settings
-        .cookies_browser
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("");
+    let browser = match cookies::configured_source(settings) {
+        CookieSource::File(file) => return probe_cookie_file(app, file).await,
+        CookieSource::Browser(browser) => browser,
+        CookieSource::None => {
+            return (
+                CheckStatus::Skip,
+                "未配置 Cookies（公开视频无需配置）".into(),
+            )
+        }
+    };
 
+    let note = cookies::optional_note();
     let install_detail = match browsers::is_installed_by_value(browser) {
         Some(true) => "浏览器已安装".to_string(),
         Some(false) => {
@@ -122,7 +183,7 @@ async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus,
 
     let cmd = match app.shell().sidecar("yt-dlp") {
         Ok(c) => c,
-        Err(e) => return (CheckStatus::Error, format!("无法启动 yt-dlp：{}", e)),
+        Err(e) => return (CheckStatus::Warn, format!("无法启动 yt-dlp：{}。{}", e, note)),
     };
     match cmd
         .args([
@@ -138,12 +199,13 @@ async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus,
             let stderr = String::from_utf8_lossy(&out.stderr);
             if cookies::is_cookie_error_text(&stderr.to_lowercase()) {
                 (
-                    CheckStatus::Error,
+                    CheckStatus::Warn,
                     format!(
-                        "{}；读取失败：{}。{}",
+                        "{}；读取失败：{}。{} {}",
                         install_detail,
                         cookies::short_reason(&stderr),
-                        cookies::cookie_guidance()
+                        cookies::cookie_guidance(),
+                        note
                     ),
                 )
             } else {
@@ -153,7 +215,61 @@ async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus,
                 )
             }
         }
-        Err(e) => (CheckStatus::Error, format!("启动 yt-dlp 失败：{}", e)),
+        Err(e) => (CheckStatus::Warn, format!("启动 yt-dlp 失败：{}。{}", e, note)),
+    }
+}
+
+const YOUTUBE_HOST: &str = "www.youtube.com";
+const YOUTUBE_PORT: u16 = 443;
+const TCP_CONNECT_TIMEOUT_SECS: u64 = 10;
+
+/// 把 TCP 连接错误归类为简短的中文说明。
+fn classify_tcp_error(e: &std::io::Error) -> String {
+    let lower = e.to_string().to_lowercase();
+    match e.kind() {
+        std::io::ErrorKind::TimedOut => "连接超时".into(),
+        std::io::ErrorKind::ConnectionRefused => "连接被拒绝（主机可达但端口未监听 / 服务未启动）".into(),
+        std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable => {
+            "网络不可达".into()
+        }
+        _ if lower.contains("failed to lookup")
+            || lower.contains("name or service not known")
+            || lower.contains("dns")
+            || lower.contains("temporary failure") =>
+        {
+            "DNS 解析失败（域名无法解析）".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// 网络连通性检测：直连 www.youtube.com:443 做一次 TCP 三次握手。
+/// 成功只回一句简短确认，失败只回错误信息。
+async fn probe_network() -> (CheckStatus, String) {
+    let target = format!("{}:{}", YOUTUBE_HOST, YOUTUBE_PORT);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(TCP_CONNECT_TIMEOUT_SECS),
+        async {
+            let addrs = tokio::net::lookup_host(target.as_str()).await?;
+            let mut last_err = std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "DNS 解析未返回任何地址",
+            );
+            for addr in addrs {
+                match TcpStream::connect(addr).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(last_err)
+        },
+    )
+    .await;
+
+    match outcome {
+        Ok(Ok(())) => (CheckStatus::Ok, "网络连通正常".into()),
+        Ok(Err(e)) => (CheckStatus::Error, classify_tcp_error(&e)),
+        Err(_) => (CheckStatus::Error, format!("连接超时（{} 秒）", TCP_CONNECT_TIMEOUT_SECS)),
     }
 }
 
@@ -179,294 +295,159 @@ fn probe_download_dir(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, 
     }
 }
 
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{} {}", bytes, UNITS[unit])
-    } else {
-        format!("{:.1} {}", size, UNITS[unit])
-    }
-}
-
-/// 单个测试视频不可用时（下架 / 地区限制等）可切换备用视频；其他错误不重试。
-fn is_video_specific_failure(stderr: &str) -> bool {
-    let lower = stderr.to_lowercase();
-    lower.contains("video is unavailable")
-        || lower.contains("video unavailable")
-        || lower.contains("video has been removed")
-        || lower.contains("this video is not available")
-        || lower.contains("private video")
-        || lower.contains("members-only")
-}
-
-enum TestAttempt {
-    Ok { name: String, size: u64 },
-    VideoUnavailable(String),
-    Failed(String),
-}
-
-fn classify_test_failure(stderr: &str) -> String {
-    let msg = downloader::classify_ytdlp_error(stderr);
-    let msg = msg.strip_prefix("下载失败：").unwrap_or(&msg);
-    format!("试下载失败：{}", msg)
-}
-
-/// 使用一个测试视频地址执行一次真实的下载 + 合并，并检查产物。
-async fn attempt_test_download(
-    app: &AppHandle,
-    settings: &AppSettings,
-    tmp: &std::path::Path,
-    url: &str,
-) -> TestAttempt {
-    let mut args: Vec<String> = vec![
-        "--no-playlist".into(),
-        "--no-warnings".into(),
-        "--socket-timeout".into(),
-        "20".into(),
-        "--retries".into(),
-        "1".into(),
-        "--extractor-retries".into(),
-        "1".into(),
-        "--merge-output-format".into(),
-        "mp4".into(),
-        // 限制到 240p 并优先音视频分离再合并，既控制体积又顺带验证 ffmpeg。
-        "-f".into(),
-        "bv*[height<=240]+ba/b[height<=240]/worst".into(),
-        "-o".into(),
-        tmp.join("selftest.%(ext)s").to_string_lossy().to_string(),
-    ];
-    if let Some(dir) = downloader::sidecar_dir(app) {
-        args.push("--ffmpeg-location".into());
-        args.push(dir);
-    }
-    downloader::push_request_args(app, &mut args, settings);
-    args.push(url.to_string());
-
-    let cmd = match app.shell().sidecar("yt-dlp") {
-        Ok(cmd) => cmd,
-        Err(e) => return TestAttempt::Failed(format!("试下载失败：无法启动 yt-dlp：{}", e)),
-    };
-    let out = match cmd.args(args).output().await {
-        Ok(out) => out,
-        Err(e) => return TestAttempt::Failed(format!("试下载失败：运行进程失败：{}", e)),
-    };
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = classify_test_failure(&stderr);
-        return if is_video_specific_failure(&stderr) {
-            TestAttempt::VideoUnavailable(msg)
-        } else {
-            TestAttempt::Failed(msg)
-        };
-    }
-
-    let best = std::fs::read_dir(tmp).ok().and_then(|entries| {
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let name = path.file_name()?.to_string_lossy().to_string();
-                if name.ends_with(".part") || name.ends_with(".ytdl") {
-                    return None;
-                }
-                let len = entry.metadata().ok()?.len();
-                if len == 0 {
-                    None
-                } else {
-                    Some((name, len))
-                }
-            })
-            .max_by_key(|(_, len)| *len)
+/// 汇总结论只看清单中标记为 blocking 的项目（当前为网络连通性、下载目录）。
+/// Cookies 属于可选增强项，异常以 Warn 呈现在自身条目中，不判为阻断错误。
+fn overall_status(checks: &[CheckResult]) -> CheckStatus {
+    let has_blocking_error = checks.iter().any(|c| {
+        c.status == CheckStatus::Error
+            && CHECK_ITEMS
+                .iter()
+                .any(|item| item.id == c.id && item.blocking)
     });
-    match best {
-        Some((name, size)) => TestAttempt::Ok { name, size },
-        None => TestAttempt::Failed(
-            "试下载失败：yt-dlp 返回成功但未生成测试文件，请检查下载目录权限或引擎版本".into(),
-        ),
-    }
-}
-
-/// 按当前设置真实下载一段短视频（音视频分离并合并为 MP4），验证整条下载链路。
-async fn probe_download(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, String) {
-    let base = if settings.download_dir.trim().is_empty() {
-        match app.path().download_dir() {
-            Ok(d) => d,
-            Err(e) => return (CheckStatus::Error, format!("无法获取系统下载目录：{}", e)),
-        }
+    if has_blocking_error {
+        CheckStatus::Error
+    } else if checks.iter().any(|c| c.status == CheckStatus::Warn) {
+        CheckStatus::Warn
     } else {
-        PathBuf::from(&settings.download_dir)
-    };
-    // 在目标下载目录内建立临时子目录，确保检验的正是实际写入位置。
-    let tmp = base.join(format!(".foutube-selftest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    let started = Instant::now();
-    let mut outcome: Option<(CheckStatus, String)> = None;
-    for (idx, url) in TEST_VIDEO_URLS.iter().enumerate() {
-        let _ = std::fs::remove_dir_all(&tmp);
-        if let Err(e) = std::fs::create_dir_all(&tmp) {
-            outcome = Some((
-                CheckStatus::Error,
-                format!("试下载失败：无法创建测试目录：{}", e),
-            ));
-            break;
-        }
-        match attempt_test_download(app, settings, &tmp, url).await {
-            TestAttempt::Ok { name, size } => {
-                let note = if idx > 0 {
-                    "（主测试视频不可用，已自动切换备用）"
-                } else {
-                    ""
-                };
-                outcome = Some((
-                    CheckStatus::Ok,
-                    format!(
-                        "成功下载并合并测试视频（{}，{}，耗时 {:.1}s），当前环境可以正常下载{}",
-                        name,
-                        human_size(size),
-                        started.elapsed().as_secs_f64(),
-                        note
-                    ),
-                ));
-                break;
-            }
-            TestAttempt::VideoUnavailable(msg) => {
-                if idx + 1 < TEST_VIDEO_URLS.len() {
-                    continue;
-                }
-                outcome = Some((CheckStatus::Error, msg));
-                break;
-            }
-            TestAttempt::Failed(msg) => {
-                outcome = Some((CheckStatus::Error, msg));
-                break;
-            }
-        }
+        CheckStatus::Ok
     }
-    let _ = std::fs::remove_dir_all(&tmp);
-    outcome.unwrap_or_else(|| {
-        (
-            CheckStatus::Error,
-            "试下载失败：没有可用的测试视频源".to_string(),
-        )
-    })
 }
 
-/// 一键环境检测：汇总引擎、依赖工具、下载目录、Cookies 状态，并真实试下载一段视频。
+/// 一键环境检测：按「检测项清单」逐项独立检测，每项都经过异常隔离与超时保护，
+/// 任何一项异常都会以带错误信息的 CheckResult 呈现，且不影响其他项继续执行。
+/// yt-dlp / ffmpeg / ffprobe / deno 为随应用打包的内置组件，正常运行必然存在，无需逐项探测。
 pub async fn run_diagnostics(
     app: AppHandle,
     settings: AppSettings,
 ) -> AppResult<DiagnosticsReport> {
     let mut checks: Vec<CheckResult> = Vec::new();
 
-    let (ok, detail) = probe_version(&app, "yt-dlp", "--version").await;
-    checks.push(CheckResult {
-        id: "engine".into(),
-        label: "下载引擎 (yt-dlp)".into(),
-        status: if ok {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Error
-        },
-        detail,
-    });
+    // 1) 网络连通性（直连 YouTube 443 做 TCP 握手）。
+    checks.push(run_and_report(&app, "network", probe_network()).await);
 
-    let (ok, detail) = probe_version(&app, "ffmpeg", "-version").await;
-    checks.push(CheckResult {
-        id: "ffmpeg".into(),
-        label: "音视频合并 (ffmpeg)".into(),
-        status: if ok {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if ok {
-            detail
-        } else {
-            format!("{}；无法合并音视频，仅能下载单一格式", detail)
-        },
-    });
+    // 2) 下载目录可写性（纯本地操作，仍需统一包装以捕获异常）。
+    {
+        let a = app.clone();
+        let s = settings.clone();
+        checks.push(run_and_report(&app, "downloadDir", async move { probe_download_dir(&a, &s) }).await);
+    }
 
-    let (ok, detail) = probe_version(&app, "ffprobe", "-version").await;
-    checks.push(CheckResult {
-        id: "ffprobe".into(),
-        label: "媒体探测 (ffprobe)".into(),
-        status: if ok {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Warn
-        },
-        detail,
-    });
+    // 3) 浏览器 Cookies 读取状态（可选增强项）。
+    {
+        let a = app.clone();
+        let s = settings.clone();
+        checks.push(run_and_report(&app, "cookies", async move { probe_cookies(&a, &s).await }).await);
+    }
 
-    let (ok, detail) = probe_version(&app, "deno", "--version").await;
-    checks.push(CheckResult {
-        id: "deno".into(),
-        label: "JS 运行时 (deno)".into(),
-        status: if ok {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if ok {
-            detail
-        } else {
-            format!("{}；可能只能获取低清晰度或遭遇 403", detail)
-        },
-    });
-
-    let (status, detail) = probe_download_dir(&app, &settings);
-    checks.push(CheckResult {
-        id: "downloadDir".into(),
-        label: "下载目录".into(),
-        status,
-        detail,
-    });
-
-    let has_cookie_source = [
-        settings.cookies_file.as_deref(),
-        settings.cookies_browser.as_deref(),
-    ]
-    .iter()
-    .flatten()
-    .any(|v| !v.trim().is_empty());
-    let (status, detail) = if has_cookie_source {
-        probe_cookies(&app, &settings).await
-    } else {
-        (
-            CheckStatus::Skip,
-            "未配置浏览器 Cookies（公开视频无需配置）".into(),
-        )
-    };
-    checks.push(CheckResult {
-        id: "cookies".into(),
-        label: "浏览器 Cookies".into(),
-        status,
-        detail,
-    });
-
-    let (status, detail) = probe_download(&app, &settings).await;
-    checks.push(CheckResult {
-        id: "downloadTest".into(),
-        label: "试下载（真实下载并合并）".into(),
-        status,
-        detail,
-    });
-
-    let overall = if checks.iter().any(|c| c.status == CheckStatus::Error) {
-        CheckStatus::Error
-    } else if checks.iter().any(|c| c.status == CheckStatus::Warn) {
-        CheckStatus::Warn
-    } else {
-        CheckStatus::Ok
-    };
+    let overall = overall_status(&checks);
 
     Ok(DiagnosticsReport { checks, overall })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(id: &str, status: CheckStatus) -> CheckResult {
+        CheckResult {
+            id: id.into(),
+            label: id.into(),
+            status,
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn cookie_warning_does_not_block_download_verdict() {
+        let checks = vec![
+            check("network", CheckStatus::Ok),
+            check("downloadDir", CheckStatus::Ok),
+            check("cookies", CheckStatus::Warn),
+        ];
+        // Cookies 异常时结论为「增强项需留意」，而不是「无法下载」。
+        assert_eq!(overall_status(&checks), CheckStatus::Warn);
+    }
+
+    #[test]
+    fn blocking_check_failure_still_reports_error() {
+        // 网络不通是阻断项。
+        let checks = vec![
+            check("network", CheckStatus::Error),
+            check("downloadDir", CheckStatus::Ok),
+            check("cookies", CheckStatus::Warn),
+        ];
+        assert_eq!(overall_status(&checks), CheckStatus::Error);
+
+        // 下载目录不可写也是阻断项。
+        let checks = vec![
+            check("network", CheckStatus::Ok),
+            check("downloadDir", CheckStatus::Error),
+        ];
+        assert_eq!(overall_status(&checks), CheckStatus::Error);
+    }
+
+    #[test]
+    fn skipped_cookies_do_not_downgrade_all_ok() {
+        let checks = vec![
+            check("network", CheckStatus::Ok),
+            check("downloadDir", CheckStatus::Ok),
+            check("cookies", CheckStatus::Skip),
+        ];
+        assert_eq!(overall_status(&checks), CheckStatus::Ok);
+    }
+
+    #[test]
+    fn classifies_tcp_errors() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(classify_tcp_error(&Error::new(ErrorKind::TimedOut, "x")), "连接超时");
+        assert!(classify_tcp_error(&Error::new(ErrorKind::ConnectionRefused, "x")).contains("连接被拒绝"));
+        assert!(classify_tcp_error(&Error::new(
+            ErrorKind::NotFound,
+            "failed to lookup address information"
+        )).contains("DNS"));
+    }
+
+    #[tokio::test]
+    async fn guard_captures_panic_into_error_result() {
+        // 单项内部 panic 被隔离为带错误信息的 Error 结果，不向外传播。
+        let result = guard_item(
+            "network",
+            async {
+                panic!("模拟检测项内部异常");
+            },
+        )
+        .await;
+        assert_eq!(result.id, "network");
+        assert_eq!(result.status, CheckStatus::Error);
+        assert!(result.detail.contains("检测项内部异常"));
+    }
+
+    #[tokio::test]
+    async fn guard_passes_through_normal_result() {
+        let result = guard_item("downloadDir", async {
+            (CheckStatus::Ok, "目录可写".to_string())
+        })
+        .await;
+        assert_eq!(result.id, "downloadDir");
+        assert_eq!(result.label, "下载目录");
+        assert_eq!(result.status, CheckStatus::Ok);
+        assert_eq!(result.detail, "目录可写");
+    }
+
+    #[tokio::test]
+    async fn guard_times_out_slow_item_into_error_result() {
+        let item = check_item("network");
+        let result = guard_with_timeout(
+            item,
+            Duration::from_millis(50),
+            async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                (CheckStatus::Ok, String::new())
+            },
+        )
+        .await;
+        assert_eq!(result.id, "network");
+        assert_eq!(result.status, CheckStatus::Error);
+        assert!(result.detail.contains("检测超时"));
+    }
 }

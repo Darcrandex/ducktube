@@ -301,7 +301,7 @@ A：Rust 后端骨架缺失。确认 `Cargo.toml`、`build.rs`、`src/` 等文�
 A：升级 Rust 到 ≥ 1.94（第 1 节）。这是目前最主要的启动失败原因。
 
 **Q：界面能开，但解析链接报错**
-A：检查 `binaries/` 是否放入了对应平台的 yt-dlp；再看报错是否与反爬有关（403 / 人机验证），可在设置里配置代理、cookies 或 player client。
+A：检查 `binaries/` 是否放入了对应平台的 yt-dlp；再看报错是否与反爬有关（403 / 人机验证），可在设置里配置 cookies 或 player client。
 
 **Q：`ERR_PNPM_IGNORED_BUILDS`**
 A：pnpm 11 的构建脚本安全策略。`pnpm-workspace.yaml` 已将 esbuild 设为 `false`，正常运行不会触发；如重装后出现，执行 `pnpm approve-builds` 选择允许。

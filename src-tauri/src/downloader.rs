@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -7,7 +8,7 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
 use crate::browsers;
-use crate::cookies;
+use crate::cookies::{self, CookieSource};
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, DownloadRequest, ProgressPayload, TaskStatus, VideoFormat, VideoInfo,
@@ -71,7 +72,7 @@ impl NumOrStr for Value {
     }
 }
 
-/// 追加代理、浏览器 Cookies、player_client 与内置 JS 运行时参数；解析、下载与试下载共用同一套请求配置。
+/// 追加浏览器 Cookies、player_client 与内置 JS 运行时参数；解析与下载共用同一套请求配置。
 pub(crate) fn push_request_args(app: &AppHandle, args: &mut Vec<String>, settings: &AppSettings) {
     // 明确指定随应用分发的 deno，避免 yt-dlp 在 PATH 中找不到 JS 运行时，
     // 导致 YouTube 签名挑战失败而误报视频不可用 / 403。
@@ -79,26 +80,18 @@ pub(crate) fn push_request_args(app: &AppHandle, args: &mut Vec<String>, setting
         args.push("--js-runtimes".into());
         args.push(format!("deno:{}", dir));
     }
-    if let Some(proxy) = &settings.proxy {
-        if !proxy.trim().is_empty() {
-            args.push("--proxy".into());
-            args.push(proxy.clone());
-        }
-    }
     // 显式导入的 cookies.txt 优先：Windows 上 Chrome / Edge 新版 Cookie 无法被 yt-dlp 自动解密。
-    if let Some(file) = settings
-        .cookies_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        args.push("--cookies".into());
-        args.push(file.to_string());
-    } else if let Some(browser) = &settings.cookies_browser {
-        if !browser.trim().is_empty() {
-            args.push("--cookies-from-browser".into());
-            args.push(browser.clone());
+    // 与「环境检测」共用同一解析口径，避免两处对当前来源的判断不一致。
+    match cookies::configured_source(settings) {
+        CookieSource::File(file) => {
+            args.push("--cookies".into());
+            args.push(file.to_string());
         }
+        CookieSource::Browser(browser) => {
+            args.push("--cookies-from-browser".into());
+            args.push(browser.to_string());
+        }
+        CookieSource::None => {}
     }
     if let Some(client) = &settings.player_client {
         if !client.trim().is_empty() {
@@ -183,9 +176,9 @@ pub async fn parse_url_with_app(
 pub fn classify_ytdlp_error(stderr: &str) -> String {
     let lower = stderr.to_lowercase();
     if lower.contains("sign in to confirm") || lower.contains("bot") {
-        "YouTube 要求进行人机验证：请检查代理 IP，或在设置中导入浏览器 cookies。".into()
+        "YouTube 要求进行人机验证：请稍后重试，或在设置中导入浏览器 cookies。".into()
     } else if lower.contains("po token") || lower.contains("http error 403") {
-        "请求被拒绝(403)：可能需要 PO Token 或更新下载引擎，请在设置中运行环境检测确认版本。".into()
+        "请求被拒绝(403)：可能需要 PO Token 或更新下载引擎，可尝试更换 Player client。".into()
     } else if lower.contains("private video") || lower.contains("members-only") {
         "该视频需要登录或会员权限：请在设置中导入浏览器 cookies。".into()
     } else if lower.contains("unsupported url") || lower.contains("no video") {
@@ -245,7 +238,7 @@ fn classify_cookie_error(stderr: &str) -> Option<String> {
         || (lower.contains("permission") && lower.contains("cookie"))
     {
         return Some(format!(
-            "读取浏览器 Cookies 失败：{browser} 正在运行，无法复制 Cookies 数据库。请完全退出该浏览器（包括托盘图标与“关闭后继续运行后台应用”的进程）后重试，或改用 Firefox / 导入 cookies.txt。"
+            "读取浏览器 Cookies 失败：{browser} 正在运行，无法复制 Cookies 数据库。首选改用 Firefox 登录 YouTube 后重试（一次配置长期可用）；或完全退出该浏览器（包括托盘图标与“关闭后继续运行后台应用”的进程）后重试。"
         ));
     }
 
@@ -257,7 +250,7 @@ fn classify_cookie_error(stderr: &str) -> Option<String> {
             .map(|d| format!("（{}）", d))
             .unwrap_or_default();
         return Some(format!(
-            "读取浏览器 Cookies 失败：未找到 {} 的 Cookies 数据库{}。请确认已安装该浏览器并至少启动登录过一次；或在设置中改选实际登录 YouTube 的浏览器 / 导入 cookies.txt，或选择“不使用 Cookies”。",
+            "读取浏览器 Cookies 失败：未找到 {} 的 Cookies 数据库{}。请确认已安装该浏览器并至少启动登录过一次，或在设置中改选 Firefox / “不使用 Cookies”。",
             browser, dir
         ));
     }
@@ -276,6 +269,33 @@ fn classify_cookie_error(stderr: &str) -> Option<String> {
 
 fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
     let _ = app.emit("download://progress", payload);
+}
+
+/// 取消下载后清理该任务残留的 .part 临时文件。
+/// yt-dlp 输出模板为 `<title> [<id>].<ext>`，下载中的临时文件（含 DASH 分离的视频/音频流
+/// 与合并前的 .part）文件名均包含 `[<id>]` 且以 `.part` 结尾，据此精确匹配，避免误删
+/// 其他任务的文件或已完成的成品。video_id 为空时不做任何清理，防止误删整个目录。
+fn cleanup_part_files(dir: &PathBuf, video_id: &str) {
+    if video_id.trim().is_empty() {
+        return;
+    }
+    let needle = format!("[{}]", video_id);
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_part = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.ends_with(".part") && n.contains(&needle))
+            .unwrap_or(false);
+        if is_part {
+            // 删除失败（如文件仍被 ffmpeg 句柄占用）不影响主流程，留待下次清理。
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// 返回可执行文件所在目录，Tauri 会把 sidecar（ffmpeg/ffprobe）放在该目录下且用基础名命名。
@@ -372,6 +392,9 @@ fn spawn_download(
 
     let app_handle = app.clone();
     let tid = task_id.clone();
+    // 捕获本任务的输出目录与视频 ID，供取消时精确清理 .part 临时文件。
+    let part_dir = dir.clone();
+    let part_video_id = req.video_id.clone();
     tauri::async_runtime::spawn(async move {
         let mut last_error: Option<String> = None;
         // after_move 打印的最终文件路径（合并后），下载成功时回填给前端。
@@ -426,6 +449,10 @@ fn spawn_download(
                         .lock()
                         .unwrap()
                         .remove(&tid);
+                    // 进程已终止、文件句柄已释放，此时删除该任务残留的 .part 临时文件最安全。
+                    if was_canceled {
+                        cleanup_part_files(&part_dir, &part_video_id);
+                    }
                     let status = if was_canceled {
                         TaskStatus::Canceled
                     } else if ok {
@@ -593,6 +620,63 @@ pub fn stop_child(state: &DownloadState, task_id: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_part_files_removes_only_matching_task() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("foutube_cleanup_test_{}", unique));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 本任务的临时文件：DASH 分离流 + 合并前 .part，均含 [vidA]
+        let mine = [
+            dir.join("A [vidA].f137.video.mp4.part"),
+            dir.join("A [vidA].f140.audio.m4a.part"),
+            dir.join("A [vidA].mp4.part"),
+        ];
+        // 其他任务的临时文件、已完成的成品、非 part 文件：都不应被删
+        let keep = [
+            dir.join("B [vidB].mp4.part"),
+            dir.join("A [vidA].mp4"),
+            dir.join("notes.txt"),
+        ];
+        for p in mine.iter().chain(keep.iter()) {
+            std::fs::write(p, b"x").unwrap();
+        }
+
+        cleanup_part_files(&dir, "vidA");
+
+        for p in &mine {
+            assert!(!p.exists(), "应删除本任务的临时文件: {:?}", p);
+        }
+        for p in &keep {
+            assert!(p.exists(), "不应删除其他文件: {:?}", p);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_part_files_skips_when_video_id_empty() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("foutube_cleanup_test_{}", unique));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let part = dir.join("A [vidA].mp4.part");
+        std::fs::write(&part, b"x").unwrap();
+
+        // video_id 为空时不得清理，避免误删目录内其他任务的 .part
+        cleanup_part_files(&dir, "");
+        assert!(part.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn missing_cookie_db_reports_browser_and_actionable_hint() {

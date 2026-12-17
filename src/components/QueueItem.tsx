@@ -1,7 +1,7 @@
-import { Check, FolderOpen, RotateCcw, X } from "lucide-react";
+import { FolderOpen, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ipc } from "@/lib/ipc";
-import { basename, cn, dirname, formatDuration, formatSpeed } from "@/lib/utils";
+import { cn, dirname, formatDuration, formatSpeed } from "@/lib/utils";
 import type { DownloadTask, TaskStatus } from "@/lib/types";
 import { useQueueStore } from "@/stores/queueStore";
 
@@ -59,7 +59,14 @@ export function QueueItem({ task }: { task: DownloadTask }) {
       outputPath: null,
     });
     try {
-      await ipc.retryDownload(task.id, task.url, task.title, task.formatSelector, task.thumbnail);
+      await ipc.retryDownload(
+        task.id,
+        task.url,
+        task.title,
+        task.formatSelector,
+        task.thumbnail,
+        task.videoId,
+      );
     } catch (e) {
       applyProgress({
         taskId: task.id,
@@ -112,19 +119,6 @@ export function QueueItem({ task }: { task: DownloadTask }) {
         </div>
       )}
 
-      {task.status === "completed" && (
-        <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-          <Check className="h-3 w-3 shrink-0" />
-          {task.outputPath ? (
-            <span className="min-w-0 truncate" title={task.outputPath}>
-              {basename(task.outputPath)}
-              <span className="ml-1 opacity-70">· {dirname(task.outputPath)}</span>
-            </span>
-          ) : (
-            <span>下载完成</span>
-          )}
-        </p>
-      )}
       {(task.status === "failed" || task.status === "canceled") && (
         <div className="mt-2">
           {task.error && <p className="text-xs text-destructive">{task.error}</p>}

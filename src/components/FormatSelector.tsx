@@ -3,28 +3,57 @@ import { Download, Image as ImageIcon, Music2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useQueueStore } from "@/stores/queueStore";
 import { ipc } from "@/lib/ipc";
-import { formatBytes, formatDuration } from "@/lib/utils";
+import { cn, formatBytes, formatDuration } from "@/lib/utils";
 import type { DownloadTask, VideoInfo } from "@/lib/types";
 
 interface QualityOption {
   height: number;
   vbr: number | null;
-  filesize: number | null;
+  size: number | null;
+  approximate: boolean;
+}
+
+// kbps × 秒 → 字节（kbps = 1000 bit/s，1 byte = 8 bit）
+function estimateBytes(kbps: number, seconds: number): number {
+  return Math.round((kbps * 1000 * seconds) / 8);
 }
 
 // 从原始流按分辨率去重成档位；每档保留码率最高的视频流用于展示。
+// YouTube 的 DASH 流通常不带 filesize，这里用「码率 × 时长」估算；
+// 由于最终输出是 视频+音频 合并的 MP4，估算时把最高码率音频也算进去。
 function buildQualities(parsed: VideoInfo | null): QualityOption[] {
   if (!parsed) return [];
+  const duration = parsed.duration ?? 0;
+
+  // 对应下载选择器里的 ba[ext=m4a]：取最高码率音频流
+  let audioVbr = 0;
+  let audioSize: number | null = null;
+  for (const f of parsed.formats) {
+    if (f.vcodec === "none" && f.acodec !== "none") {
+      const abr = f.abr ?? f.tbr ?? 0;
+      if (abr > audioVbr) {
+        audioVbr = abr;
+        audioSize = f.filesize ?? f.filesizeApprox;
+      }
+    }
+  }
+
   const byHeight = new Map<number, QualityOption>();
   for (const f of parsed.formats) {
     if (f.vcodec === "none" || !f.height) continue;
     const vbr = f.vbr ?? f.tbr;
     const prev = byHeight.get(f.height);
     if (!prev || (vbr ?? 0) > (prev.vbr ?? 0)) {
+      const realSize = f.filesize ?? f.filesizeApprox;
+      const videoSize =
+        realSize ?? (vbr && duration > 0 ? estimateBytes(vbr, duration) : null);
+      const audioPart =
+        audioSize ?? (audioVbr > 0 && duration > 0 ? estimateBytes(audioVbr, duration) : 0);
       byHeight.set(f.height, {
         height: f.height,
         vbr,
-        filesize: f.filesize ?? f.filesizeApprox,
+        size: videoSize !== null ? videoSize + audioPart : null,
+        approximate: !realSize || !audioSize,
       });
     }
   }
@@ -69,6 +98,7 @@ export function FormatSelector() {
       url: parsed.webUrl,
       title: `${parsed.title}${suffix}`,
       thumbnail: parsed.thumbnail,
+      videoId: parsed.id,
       formatSelector: selector,
       status: "queued",
       progress: 0,
@@ -81,7 +111,14 @@ export function FormatSelector() {
     };
     addTask(task);
     try {
-      await ipc.startDownload(task.id, task.url, task.title, task.formatSelector, task.thumbnail);
+      await ipc.startDownload(
+        task.id,
+        task.url,
+        task.title,
+        task.formatSelector,
+        task.thumbnail,
+        task.videoId,
+      );
     } catch (e) {
       applyProgress({
         taskId: task.id,
@@ -104,8 +141,8 @@ export function FormatSelector() {
         <p className="mt-1 break-words text-xs opacity-90">{parseError}</p>
         <p className="mt-2 text-xs opacity-70">
           {cookieFailure
-            ? "请在设置中调整 Cookies 来源（Windows 上建议导入 cookies.txt 或改用 Firefox）后重试，或运行环境检测查看详情。"
-            : "请检查链接、网络、代理设置，或在设置中运行环境检测。"}
+            ? "请在设置中改用已登录 YouTube 的浏览器（Windows 上建议 Firefox）后重试，或运行环境检测查看详情。"
+            : "请检查链接与网络，或在设置中运行环境检测。"}
         </p>
       </div>
     );
@@ -124,7 +161,7 @@ export function FormatSelector() {
           )}
         </div>
         <div className="min-w-0">
-          <h2 className="truncate text-base font-medium">{parsed.title}</h2>
+          <h2 className="break-words text-base font-medium leading-snug">{parsed.title}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {parsed.uploader ?? "未知作者"} · {formatDuration(parsed.duration)}
           </p>
@@ -139,21 +176,28 @@ export function FormatSelector() {
         {qualities.length === 0 && (
           <p className="px-3 py-4 text-center text-xs text-muted-foreground">无可用的视频格式</p>
         )}
-        {qualities.map((q) => (
-          <button
-            key={q.height}
-            onClick={() => setSelectedHeight(q.height)}
-            className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm transition-colors hover:bg-muted ${
-              chosenHeight === q.height ? "bg-muted" : ""
-            }`}
-          >
-            <span>{q.height}p</span>
-            <span className="text-xs text-muted-foreground">
-              {bitrateLabel(q.vbr)}
-              {q.filesize ? ` · ${formatBytes(q.filesize)}` : ""}
-            </span>
-          </button>
-        ))}
+        {qualities.map((q) => {
+          const selected = chosenHeight === q.height;
+          return (
+            <button
+              key={q.height}
+              onClick={() => setSelectedHeight(q.height)}
+              aria-pressed={selected}
+              className={cn(
+                "flex w-full items-center justify-between border-l-2 px-3 py-2 text-left text-sm transition-colors",
+                selected
+                  ? "border-primary bg-primary/10 font-medium text-primary"
+                  : "border-transparent hover:bg-muted",
+              )}
+            >
+              <span>{q.height}p</span>
+              <span className={cn("text-xs", selected ? "text-primary/80" : "text-muted-foreground")}>
+                {bitrateLabel(q.vbr)}
+                {q.size ? ` · ${q.approximate ? "约 " : ""}${formatBytes(q.size)}` : ""}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="flex gap-2">

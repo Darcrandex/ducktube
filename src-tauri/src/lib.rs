@@ -32,8 +32,10 @@ pub fn run() {
             commands::save_settings,
             commands::list_browsers,
             commands::run_diagnostics,
-            commands::fetch_cookies,
+            commands::fetch_browser_cookies,
+            commands::import_cookies_file,
             commands::open_path,
+            commands::open_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FouTube");

@@ -6,7 +6,8 @@ use crate::diagnostics;
 use crate::downloader::{self, DownloadState};
 use crate::error::AppResult;
 use crate::models::{
-    AppSettings, BrowserInfo, CookieFetchResult, DiagnosticsReport, DownloadRequest, VideoInfo,
+    AppSettings, BrowserInfo, CookieFetchResult, CookieFileResult, DiagnosticsReport,
+    DownloadRequest, VideoInfo,
 };
 use crate::store;
 
@@ -30,6 +31,7 @@ pub fn start_download(
     title: String,
     format_selector: String,
     thumbnail: Option<String>,
+    video_id: String,
     state: State<'_, DownloadState>,
     settings: State<'_, std::sync::Mutex<AppSettings>>,
 ) -> AppResult<String> {
@@ -41,6 +43,7 @@ pub fn start_download(
         title,
         format_selector,
         thumbnail,
+        video_id,
     };
     downloader::start_download(app, &state, req, &current)
 }
@@ -62,6 +65,7 @@ pub fn retry_download(
     title: String,
     format_selector: String,
     thumbnail: Option<String>,
+    video_id: String,
     state: State<'_, DownloadState>,
     settings: State<'_, std::sync::Mutex<AppSettings>>,
 ) -> AppResult<String> {
@@ -80,6 +84,7 @@ pub fn retry_download(
         title,
         format_selector,
         thumbnail,
+        video_id,
     };
     downloader::start_download(app, &state, req, &current)
 }
@@ -116,7 +121,7 @@ pub fn list_browsers() -> AppResult<Vec<BrowserInfo>> {
     Ok(browsers::detect_browsers())
 }
 
-// 使用前端传入的当前设置做试下载，避免测试与界面上尚未保存的配置不一致。
+// 使用前端传入的当前设置做环境检测，避免测试与界面上尚未保存的配置不一致。
 #[tauri::command]
 pub async fn run_diagnostics(
     app: tauri::AppHandle,
@@ -125,22 +130,17 @@ pub async fn run_diagnostics(
     diagnostics::run_diagnostics(app, settings).await
 }
 
-// 扫描浏览器中的 YouTube Cookies，并把命中的浏览器自动设为当前 Cookies 来源。
+// 读取指定浏览器中的 YouTube Cookies，仅返回统计结果。
+// 来源的保存由前端统一负责（切换浏览器即实时保存），避免与前端保存队列竞态。
 #[tauri::command]
-pub async fn fetch_cookies(
-    app: AppHandle,
-    state: State<'_, std::sync::Mutex<AppSettings>>,
-) -> AppResult<CookieFetchResult> {
-    let result = cookies::auto_fetch_cookies(&app).await?;
-    {
-        // 先落盘成功后再更新内存状态，避免保存失败时内存与 settings.json 不一致。
-        let mut next = state.lock().unwrap().clone();
-        next.cookies_browser = Some(result.browser.clone());
-        next.cookies_file = None;
-        store::save_settings(&app, &next)?;
-        *state.lock().unwrap() = next;
-    }
-    Ok(result)
+pub async fn fetch_browser_cookies(app: AppHandle, browser: String) -> AppResult<CookieFetchResult> {
+    cookies::fetch_from_browser(&app, &browser).await
+}
+
+// 校验并统计用户导入的 cookies.txt；来源保存由前端统一负责。
+#[tauri::command]
+pub fn import_cookies_file(path: String) -> AppResult<CookieFileResult> {
+    cookies::import_file(&path)
 }
 
 #[tauri::command]
@@ -158,6 +158,32 @@ pub fn open_path(path: String) -> AppResult<()> {
     #[cfg(target_os = "linux")]
     std::process::Command::new("xdg-open")
         .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// 用系统默认浏览器打开外部链接（如 Firefox 官网下载页）。
+// 直接调用平台命令，不经 shell 插件，因此无需额外的 capability 权限。
+#[tauri::command]
+pub fn open_url(url: String) -> AppResult<()> {
+    // 仅允许 http/https，避免把任意字符串交给系统 shell。
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    std::process::Command::new("xdg-open")
+        .arg(&url)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())

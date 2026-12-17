@@ -2,7 +2,7 @@
 
 > 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 构建的现代化桌面视频下载器 —— 全新 UI、轻量跨平台（macOS / Windows / Linux）。
 
-FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴链接即可解析视频信息，按清晰度选择格式，支持视频 / 纯音频下载、并发队列、实时进度、取消与重试，并内置浏览器 Cookies、代理、Player client 与一键环境检测，无需接触命令行即可完成下载。
+FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴链接即可解析视频信息，按清晰度选择格式，支持视频 / 纯音频下载、并发队列、实时进度、取消与重试，并内置浏览器 Cookies、Player client 与一键环境检测，无需接触命令行即可完成下载。
 
 技术栈：**Tauri 2（Rust）+ React 18 + TypeScript + Vite + Tailwind CSS + Zustand**。
 
@@ -30,12 +30,9 @@ FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴�
 ### 设置与排障
 
 - **下载目录**：自定义保存位置，留空使用系统默认下载目录
-- **浏览器 Cookies**：自动检测本机已安装的 Chrome / Firefox / Safari / Edge / Brave / Chromium / Opera / Vivaldi，无需手动导出 Cookie，即可访问会员 / 年龄限制内容
-- **Cookies 文件导入**：可选择浏览器导出的 Netscape 格式 `cookies.txt`（优先于浏览器读取），Windows 上 Chrome / Edge 新版 Cookie 受系统加密保护无法自动读取时可直接使用
-- **一键获取 Cookies**：自动扫描各浏览器并检测 YouTube 登录态，优先选用已登录 YouTube 的浏览器，也可手动指定来源
-- **代理设置**：支持 HTTP 代理等常见代理地址
+- **浏览器 Cookies**：分两种方式，二选一——①「从浏览器获取」：下拉框列出当前系统支持直读的浏览器（Windows 上仅 Firefox / Opera / Vivaldi，Chromium 系受系统加密保护不可直读），不要求已安装；选中尚未安装的浏览器时，下拉框下方给出官网下载入口；选中后点击「获取 Cookie」读取；②「导入 Cookie 文件」：用浏览器扩展导出 Netscape 格式 cookies.txt 后导入，适用所有浏览器。两种方式均显示读取结果与登录态，用于访问会员 / 年龄限制内容
 - **Player client**：可指定 `youtube:player_client`（如 `tv,mweb`）用于应对反爬与 403
-- **下载环境测试**：逐项检查引擎（yt-dlp）、音视频合并（ffmpeg）、媒体探测（ffprobe）、JS 运行时（deno）、下载目录可写性与 Cookies 读取状态，并真实试下载、合并一段测试短片验证整条链路，失败时给出汇总结论与处理建议
+- **下载环境测试**：逐项检查网络连通性（直连 YouTube）、下载目录可写性与 Cookies 读取状态，每项独立执行并显示结果或错误信息；内置组件（yt-dlp / ffmpeg / ffprobe / deno）随应用分发、无需逐项检查
 - **清晰的错误归因**：区分人机验证、403 / PO Token 缺失、需登录 / 会员权限、视频不可用、Cookies 读取失败、链接错误等情况，给出针对性提示
 
 ### 体验
@@ -104,9 +101,9 @@ yt-fuload/
 | `cancel_download` | 取消运行中或排队中的任务 |
 | `retry_download` | 以同一任务 ID 重新下载 |
 | `get_settings` / `save_settings` | 读取 / 保存设置 |
-| `list_browsers` | 检测本机已安装的浏览器列表 |
-| `run_diagnostics` | 按当前设置执行一键环境测试（含真实试下载与合并） |
-| `fetch_cookies` | 扫描浏览器 YouTube Cookies 并自动选用可用浏览器 |
+| `list_browsers` | 列出浏览器及安装状态、Cookie 直读支持性与官方下载地址 |
+| `run_diagnostics` | 按当前设置执行一键环境测试（网络、下载目录、Cookies） |
+| `fetch_browser_cookies` | 读取指定浏览器的 YouTube Cookies 并返回统计结果 |
 | `open_path` | 在文件管理器中打开路径 |
 
 前端通过监听 `download://progress` 事件接收任务状态、进度、速度、ETA、错误与输出路径。
@@ -225,22 +222,22 @@ pnpm release 0.3.0       # 指定明确的更高稳定版本
 ## 常见问题
 
 **Q：界面能打开，但解析链接报错？**
-检查 `src-tauri/binaries/` 是否已放入当前平台的 yt-dlp。若是 403 或人机验证，请在设置中配置代理 / 浏览器 Cookies / Player client，并运行「下载环境测试」确认各项状态。
+检查 `src-tauri/binaries/` 是否已放入当前平台的 yt-dlp。若是 403 或人机验证，请在设置中配置浏览器 Cookies / Player client，并运行「下载环境测试」确认各项状态。
 
 **Q：下载后只有单轨，或音视频没有合并？**
-通常是缺少 `ffmpeg` / `ffprobe` sidecar，或它们不是有效可执行文件。运行下载环境测试查看对应项。
+通常是安装包中的 `ffmpeg` / `ffprobe` sidecar 缺失、损坏或被安全软件误删（随应用分发，正常情况下都存在）。可重装应用或将其加入安全软件白名单。
 
 **Q：出现 `rustc X is not supported`？**
 升级 Rust 到 ≥ 1.94：`rustup update stable`。
 
 **Q：下载的清晰度偏低或遇到 403？**
-确认 `deno` sidecar 存在且可执行（用于 JS 签名求解；解析与下载时会通过 `--js-runtimes` 显式传给 yt-dlp），并可尝试在设置中调整 Player client（如 `tv,mweb`）或配置代理 IP。
+确认 `deno` sidecar 存在且可执行（用于 JS 签名求解；解析与下载时会通过 `--js-runtimes` 显式传给 yt-dlp），并可尝试在设置中调整 Player client（如 `tv,mweb`）。
 
 **Q：需要下载会员 / 年龄限制视频？**
-在设置中点击「一键获取」自动选用已登录 YouTube 的浏览器，或手动选择对应浏览器，FouTube 会通过 `--cookies-from-browser` 直接读取该浏览器 Cookies，无需手动导出；也可以在设置中选择浏览器导出的 Netscape 格式 `cookies.txt`（优先于浏览器读取）。
+在设置的「浏览器 Cookies」里二选一：①「从浏览器获取」——下拉框列出当前系统支持直读的浏览器，选择其中一个已登录 YouTube 的浏览器，点右侧「获取 Cookie」，通过 `--cookies-from-browser` 直接使用；如果选中的浏览器尚未安装，下拉框下方会显示官网下载入口；②「导入 Cookie 文件」——安装 [Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)（[Firefox 版](https://addons.mozilla.org/firefox/addon/get-cookies-txt-locally/)）扩展导出 Netscape 格式 cookies.txt 后导入，通过 `--cookies` 使用。两种方式都会显示读取结果与登录态。
 
-**Q：Windows 上一键获取 / 读取浏览器 Cookies 总是失败？**
-Windows 上 Chrome、Edge 等 Chromium 浏览器有两个限制：浏览器运行时 Cookies 数据库被锁定（需完全退出浏览器，包括托盘图标与后台进程），且新版启用了 App-Bound 加密使 yt-dlp 无法自动解密。推荐两种方式：改用 Firefox 登录 YouTube 后选择该浏览器 / 一键获取；或在浏览器中用扩展（如 Get cookies.txt LOCALLY）导出 Netscape 格式的 `cookies.txt`，在设置的「Cookies 文件」中选择导入。
+**Q：Windows 上读取浏览器 Cookies 总是失败？**
+Windows 上 Chrome、Edge、Brave、Chromium 等受 App-Bound Encryption 保护，yt-dlp 无法从外部解密，因此不会出现在「从浏览器获取」的下拉框中。可选方案：改用 Firefox / Opera / Vivaldi（登录 YouTube 后在下拉框选中并点「获取 Cookie」），或任选浏览器用扩展导出 cookies.txt，切到「导入 Cookie 文件」标签导入。若无需会员内容，可不配置 Cookies。
 
 ---
 

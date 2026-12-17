@@ -74,8 +74,36 @@ const BROWSERS: &[BrowserDef] = &[
     ),
 ];
 
+/// 当前平台能否用 yt-dlp 直读该浏览器的 Cookies。
+/// Windows 上 Chrome / Edge / Brave / Chromium 自 127 起启用 App-Bound Encryption（v20），
+/// yt-dlp 无法从外部进程解密，直读必然失败，故仅 Firefox / Opera / Vivaldi 受支持。
+/// macOS 全系（含 Safari）可用；Linux 上 Safari 不存在，其余可用。
+pub fn supports_cookie_read(value: &str) -> bool {
+    match value {
+        "firefox" | "opera" | "vivaldi" => true,
+        "safari" => cfg!(target_os = "macos"),
+        "chrome" | "edge" | "brave" | "chromium" => !cfg!(target_os = "windows"),
+        _ => false,
+    }
+}
+
+/// 浏览器官方下载页，供未安装时引导用户安装。Safari 随系统分发，无下载地址。
+pub fn download_url(value: &str) -> Option<&'static str> {
+    match value {
+        "chrome" => Some("https://www.google.com/chrome/"),
+        "firefox" => Some("https://www.mozilla.org/firefox/new/"),
+        "edge" => Some("https://www.microsoft.com/edge/download"),
+        "brave" => Some("https://brave.com/download/"),
+        "chromium" => Some("https://www.chromium.org/getting-involved/download-chromium/"),
+        "opera" => Some("https://www.opera.com/download"),
+        "vivaldi" => Some("https://vivaldi.com/download/"),
+        _ => None,
+    }
+}
+
 /// 检测本机已安装的浏览器，供前端下拉选择使用。
-/// `installed` 为尽力检测的提示，用户仍可手动选择未检测到的项。
+/// `installed` 为尽力检测的提示；`supported` 表示当前平台能否直读其 Cookies；
+/// `download_url` 用于未安装时给出官方下载入口。
 pub fn detect_browsers() -> Vec<BrowserInfo> {
     BROWSERS
         .iter()
@@ -84,6 +112,8 @@ pub fn detect_browsers() -> Vec<BrowserInfo> {
                 value: (*value).to_string(),
                 label: (*label).to_string(),
                 installed: is_installed(value, macos_app, win_paths, linux_bins),
+                supported: supports_cookie_read(value),
+                download_url: download_url(value).map(str::to_string),
             },
         )
         .collect()
@@ -175,5 +205,49 @@ mod tests {
         assert_eq!(display_name("chromium"), "Chromium");
         assert_eq!(display_name("chrome"), "Google Chrome");
         assert_eq!(display_name("unknown"), "所选浏览器");
+    }
+
+    #[test]
+    fn firefox_opera_vivaldi_supported_on_every_platform() {
+        assert!(supports_cookie_read("firefox"));
+        assert!(supports_cookie_read("opera"));
+        assert!(supports_cookie_read("vivaldi"));
+        assert!(!supports_cookie_read("unknown"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn chromium_browsers_unsupported_on_windows() {
+        for value in ["chrome", "edge", "brave", "chromium", "safari"] {
+            assert!(!supports_cookie_read(value), "{value} 不应受支持");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn all_browsers_supported_on_macos() {
+        for value in ["chrome", "edge", "brave", "chromium", "safari", "firefox"] {
+            assert!(supports_cookie_read(value), "{value} 应受支持");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn safari_unsupported_on_linux() {
+        assert!(!supports_cookie_read("safari"));
+        assert!(supports_cookie_read("chrome"));
+    }
+
+    #[test]
+    fn supported_browsers_have_official_download_url() {
+        for (value, ..) in BROWSERS {
+            if *value == "safari" {
+                assert_eq!(download_url(value), None, "Safari 随系统分发，无下载地址");
+                continue;
+            }
+            let url = download_url(value).unwrap_or_else(|| panic!("{value} 缺少下载地址"));
+            assert!(url.starts_with("https://"), "{value} 下载地址应为 https");
+        }
+        assert_eq!(download_url("unknown"), None);
     }
 }

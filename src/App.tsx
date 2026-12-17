@@ -24,10 +24,13 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-6 py-8">
-        <UrlInput />
-        <FormatSelector />
-        <DownloadQueue />
+      {/* 滚动容器全宽：滚动条贴窗口最右侧；内容在独立的限宽层里居中 */}
+      <main className="w-full flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-3xl space-y-6 px-6 py-8">
+          <UrlInput />
+          <FormatSelector />
+          <DownloadQueue />
+        </div>
       </main>
     </div>
   );

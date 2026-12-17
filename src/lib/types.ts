@@ -37,6 +37,8 @@ export interface DownloadTask {
   url: string;
   title: string;
   thumbnail: string | null;
+  // 视频 ID，取消下载时供后端精确清理该任务的 .part 临时文件
+  videoId: string;
   formatSelector: string;
   status: TaskStatus;
   progress: number;
@@ -62,6 +64,10 @@ export interface BrowserInfo {
   value: string;
   label: string;
   installed: boolean;
+  // 当前平台能否用 yt-dlp 直读该浏览器的 Cookie
+  supported: boolean;
+  // 官方下载页；Safari 为系统内置，值为 null
+  downloadUrl: string | null;
 }
 
 export type CheckStatus = "ok" | "warn" | "error" | "skip";
@@ -86,11 +92,16 @@ export interface CookieFetchResult {
   loggedIn: boolean;
 }
 
+export interface CookieFileResult {
+  total: number;
+  youtube: number;
+  loggedIn: boolean;
+}
+
 export interface AppSettings {
   downloadDir: string;
   cookiesBrowser: string | null;
   cookiesFile: string | null;
-  proxy: string | null;
   playerClient: string | null;
   concurrentDownloads: number;
   theme: "light" | "dark" | "system";

@@ -61,7 +61,6 @@ pub struct AppSettings {
     // 手动导入的 Netscape 格式 cookies.txt；非空时优先于 --cookies-from-browser。
     #[serde(default)]
     pub cookies_file: Option<String>,
-    pub proxy: Option<String>,
     pub player_client: Option<String>,
     pub concurrent_downloads: u32,
     pub theme: String,
@@ -73,7 +72,6 @@ impl Default for AppSettings {
             download_dir: String::new(),
             cookies_browser: None,
             cookies_file: None,
-            proxy: None,
             player_client: None,
             concurrent_downloads: 2,
             theme: "system".into(),
@@ -88,6 +86,10 @@ pub struct BrowserInfo {
     pub value: String,
     pub label: String,
     pub installed: bool,
+    // 当前平台能否用 yt-dlp 直读该浏览器的 Cookies（如 Windows 上 Chromium 系受 ABE 加密阻挡）。
+    pub supported: bool,
+    // 官方下载页；Safari 为系统内置，返回 None。
+    pub download_url: Option<String>,
 }
 
 // 一键环境检测：单项结果的状态。
@@ -115,11 +117,12 @@ pub struct CheckResult {
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsReport {
     pub checks: Vec<CheckResult>,
-    // 汇总状态：只要有一项 error 即为 error，否则有 warn 为 warn，全 ok 为 ok。
+    // 汇总状态：仅阻断项（网络连通性 / 下载目录）error 才为 error，
+    // 否则有 warn 为 warn，全 ok（skip 不参与）为 ok。Cookies 可选增强项异常只报 warn。
     pub overall: CheckStatus,
 }
 
-// 一键获取 Cookies：选中的浏览器及统计结果。
+// 读取浏览器 Cookies：选中的浏览器及统计结果。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CookieFetchResult {
@@ -127,6 +130,15 @@ pub struct CookieFetchResult {
     pub label: String,
     pub cookie_count: usize,
     pub youtube_cookie_count: usize,
+    pub logged_in: bool,
+}
+
+// 导入 cookies.txt：校验并统计文件内容。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieFileResult {
+    pub total: usize,
+    pub youtube: usize,
     pub logged_in: bool,
 }
 
@@ -139,4 +151,6 @@ pub struct DownloadRequest {
     pub title: String,
     pub format_selector: String,
     pub thumbnail: Option<String>,
+    // 视频 ID：yt-dlp 输出模板含 [id]，取消时据此精确匹配该任务的 .part 临时文件。
+    pub video_id: String,
 }
