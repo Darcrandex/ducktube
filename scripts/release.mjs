@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// 发布辅助脚本：自动递增版本号 -> 生成 release commit -> 打 annotated tag。
-// 用法：pnpm release [patch|minor|major] [--push] [--dry-run]
-// 默认 patch，默认不推送；版本号从 package.json 读取并自动递增。
-// 构建不会由脚本触发：由 GitHub Actions 页面手动运行 Release workflow。
-// --push 可选：额外推送分支和 tag（推送本身不触发构建）；--no-push 为兼容空操作。
+// 发布辅助脚本：自动递增版本号 -> 生成 release commit -> 打 annotated tag -> 推送到仓库。
+// 用法：pnpm release [patch|minor|major] [--no-push] [--dry-run]
+// 默认 patch，默认推送分支与 tag；版本号从 package.json 读取并自动递增。
+// 推送不会触发构建：需在 GitHub Actions 页面手动运行 Release workflow。
+// --no-push 用于只打本地 tag 的验证场景；--push 为兼容写法。
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -74,8 +74,8 @@ function main() {
   if (args.includes("--push") && args.includes("--no-push")) {
     throw new Error("--push 与 --no-push 不能同时使用");
   }
-  // 默认只在本地创建提交和 tag；加 --push 才推送（且不再触发自动构建）。
-  const shouldPush = args.includes("--push");
+  // 默认推送分支与 tag；--no-push 用于只打本地 tag 的验证场景。
+  const shouldPush = !args.includes("--no-push");
   const dryRun = args.includes("--dry-run");
   const positional = args.filter((arg) => !arg.startsWith("--"));
 
@@ -165,8 +165,8 @@ function main() {
     console.log(`dry-run: 将提交 chore: release ${tag} 并创建 tag ${tag}`);
     console.log(
       shouldPush
-        ? `dry-run: 将推送 origin ${branch} 和 origin ${tag}`
-        : "dry-run: 不会推送（默认；需要时用 --push）",
+        ? `dry-run: 将推送 origin ${branch} 和 origin ${tag}（用 --no-push 可跳过）`
+        : "dry-run: 不会推送（--no-push）",
     );
     return;
   }
@@ -200,10 +200,9 @@ function main() {
       process.exit(1);
     }
   } else {
-    console.log("未推送（默认）。下一步：");
+    console.log("未推送（--no-push）。如需发布，请执行:");
     console.log(`  git push origin ${branch}`);
     console.log(`  git push origin ${tag}`);
-    console.log("  然后到 GitHub Actions 页点 Run workflow，填入该 tag 手动触发构建");
   }
 }
 

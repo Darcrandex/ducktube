@@ -177,23 +177,20 @@ pnpm tauri build
 git add .
 git commit -m "feat: 你的改动"
 
-# 2. 自动递增版本（默认补丁）、生成 release commit 和 tag（不推送、不触发构建）
+# 2. 自动递增版本（默认补丁）、生成 release commit、打 tag，并推送分支与 tag
 pnpm release          # 例如 0.1.3 -> 0.1.4
 pnpm release minor
 pnpm release major
-
-# 3. 把分支和 tag 推到 GitHub（不会触发构建）
-git push origin main
-git push origin v0.1.4
 ```
 
-第 4 步：到仓库 **Actions → Release → Run workflow**，填入 `v0.1.4` 手动触发构建。
+第 3 步：到仓库 **Actions → Release → Run workflow**，填入 `v0.1.4` 手动触发构建。脚本推送分支和 tag **不会**触发构建。
 
-`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag。默认只创建本地提交和 tag。
+`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag，并推送到 `origin`。
 
 - 更新段位：`patch`（默认）/ `minor` / `major`
-- 默认不推送；`--push` 可额外推送分支和 tag，但同样不会触发构建
-- `--no-push` 为兼容空操作（默认即不推送）
+- 默认推送分支和 tag 到 `origin`；`--no-push` 只创建本地提交和 tag
+- `--push` 为兼容写法，与默认行为一致
+- 推送不会触发构建，每次发布都要在 Actions 页手动运行 Release workflow
 - 加 `--dry-run` 只预览不改动：`pnpm release minor --dry-run`
 - 执行前工作区必须干净（业务代码需先提交）；使用 `--push` 时远端不可达会在改动文件前中止
 
