@@ -56,6 +56,14 @@ test("stageReleaseArtifacts creates unique canonical names for every target", (t
 		if (target.endsWith("-apple-darwin")) {
 			write(join(bundleDir, "dmg", "rw.123.tmp.dmg"), "temporary dmg");
 		}
+		if (target === "x86_64-unknown-linux-gnu") {
+			// Tauri 会把 AppImage 打包工具放在 appimage/tools 子目录，不能被当作安装包。
+			write(join(bundleDir, "appimage", "tools", "linuxdeploy-x86_64.AppImage"), "tool");
+			write(
+				join(bundleDir, "appimage", "tools", "linuxdeploy-plugin-appimage.AppImage"),
+				"plugin",
+			);
+		}
 
 		const result = stageReleaseArtifacts({ target, version: "0.1.5", bundleDir, outputRoot: staged });
 		const expected = TARGETS[target].files.map((file) => file.name("0.1.5")).sort();
