@@ -44,7 +44,7 @@ rustup update stable
 ## 2. 安装前端依赖
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+cd /Users/darcrand/vscode-workspace/apps/ducktube
 pnpm install
 ```
 
@@ -57,7 +57,7 @@ pnpm install
 首次编译会拉取并编译数百个 crate，耗时 5–15 分钟属正常。
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri
+cd /Users/darcrand/vscode-workspace/apps/ducktube/src-tauri
 cargo check
 ```
 
@@ -75,7 +75,7 @@ cargo check
 `tauri.conf.json` 已配置 `beforeDevCommand`，会自动拉起前端开发服务器：
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+cd /Users/darcrand/vscode-workspace/apps/ducktube
 pnpm tauri dev
 ```
 
@@ -84,14 +84,14 @@ pnpm tauri dev
 终端 A（前端，端口 5173）：
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+cd /Users/darcrand/vscode-workspace/apps/ducktube
 pnpm dev
 ```
 
 终端 B（桌面应用）：
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+cd /Users/darcrand/vscode-workspace/apps/ducktube
 pnpm tauri dev
 ```
 
@@ -131,7 +131,7 @@ pnpm tauri dev
 ### 示例：macOS Apple Silicon 放入 yt-dlp
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri/binaries
+cd /Users/darcrand/vscode-workspace/apps/ducktube/src-tauri/binaries
 
 curl -L https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos \
   -o yt-dlp-aarch64-apple-darwin
@@ -150,7 +150,7 @@ chmod +x yt-dlp-aarch64-apple-darwin
 `tauri.conf.json` 中 `bundle.targets` 已配置为 `dmg`/`app`（macOS）、`nsis`（Windows）、`deb`/`appimage`（Linux）。
 
 ```bash
-cd /Users/darcrand/vscode-workspace/apps/yt-fuload
+cd /Users/darcrand/vscode-workspace/apps/ducktube
 pnpm tauri build
 ```
 

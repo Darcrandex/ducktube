@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "@/stores/settingsStore";
 
-const STORAGE_KEY = "foutube-theme";
+const STORAGE_KEY = "ducktube-theme";
 
 export function useTheme() {
   const theme = useSettingsStore((s) => s.settings.theme);

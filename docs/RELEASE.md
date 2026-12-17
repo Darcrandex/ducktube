@@ -308,6 +308,12 @@ jobs:
 - 不同平台任务上传的文件名可能重复，建议统一命名（如 `MyApp_<version>_<arch>.<ext>`）或按平台分目录，并在汇总 job 做存在性与非空校验。
 - 生成校验和：`shasum -a 256` / `sha256sum`，并把校验文件一并附到 Release。
 
+### 5.6 macOS DMG 构建的偶发失败（`hdiutil: create failed - Resource busy`）
+
+GitHub 托管的 macOS runner 上，`hdiutil create` 偶发返回 `Resource busy`（错误码 49168），导致 DMG 打包步骤失败。这是 runner 上 XProtect / Spotlight 抢占新挂载磁盘镜像导致的已知抖动（见 [actions/runner-images#7522](https://github.com/actions/runner-images/issues/7522)），**与产物和代码无关**：通常直接重跑该 job 即可通过，同一构建的 arm64 / x64 也常只有一个架构失败。
+
+应对方式（本项目已采用）：对 macOS 目标的 build 步骤做**有限重试**——失败时 `hdiutil detach` 残留的 `/Volumes/DuckTube*` 卷、删除半成品 `rw.*.dmg`、`sync` 后等待再试，最多 3 次；编译产物已缓存，重试只需数秒，签名 / 公证随每次 build 自动重跑。非 macOS 目标或重试耗尽仍立即失败，不会掩盖真实编译错误。
+
 ---
 
 ## 6. 代码签名与公证

@@ -16,24 +16,24 @@ export const TARGETS = {
 	"aarch64-apple-darwin": {
 		platform: "macos-15",
 		bundles: "dmg",
-		files: [{ kind: "dmg", name: (version) => `FouTube_${version}_aarch64.dmg` }],
+		files: [{ kind: "dmg", name: (version) => `DuckTube_${version}_aarch64.dmg` }],
 	},
 	"x86_64-apple-darwin": {
 		platform: "macos-15-intel",
 		bundles: "dmg",
-		files: [{ kind: "dmg", name: (version) => `FouTube_${version}_x86_64.dmg` }],
+		files: [{ kind: "dmg", name: (version) => `DuckTube_${version}_x86_64.dmg` }],
 	},
 	"x86_64-pc-windows-msvc": {
 		platform: "windows-2022",
 		bundles: "nsis",
-		files: [{ kind: "nsis", name: (version) => `FouTube_${version}_x64-setup.exe` }],
+		files: [{ kind: "nsis", name: (version) => `DuckTube_${version}_x64-setup.exe` }],
 	},
 	"x86_64-unknown-linux-gnu": {
 		platform: "ubuntu-22.04",
 		bundles: "deb,appimage",
 		files: [
-			{ kind: "appimage", name: (version) => `FouTube_${version}_amd64.AppImage` },
-			{ kind: "deb", name: (version) => `FouTube_${version}_amd64.deb` },
+			{ kind: "appimage", name: (version) => `DuckTube_${version}_amd64.AppImage` },
+			{ kind: "deb", name: (version) => `DuckTube_${version}_amd64.deb` },
 		],
 	},
 };
@@ -105,7 +105,7 @@ export function readReleaseVersions() {
 	const cargoTomlVersion =
 		/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(cargoToml)?.[1] ?? null;
 	const cargoLockVersion =
-		/\[\[package\]\]\nname = "foutube"\nversion = "([^"]+)"/.exec(cargoLock)?.[1] ?? null;
+		/\[\[package\]\]\nname = "ducktube"\nversion = "([^"]+)"/.exec(cargoLock)?.[1] ?? null;
 
 	return {
 		pkg,

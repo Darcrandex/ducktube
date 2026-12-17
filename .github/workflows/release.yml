@@ -137,7 +137,7 @@ jobs:
             Write-Error "已配置 WINDOWS_CERTIFICATE，但缺少 WINDOWS_CERTIFICATE_PASSWORD"
             exit 1
           }
-          $certificatePath = Join-Path $env:RUNNER_TEMP "foutube-signing.pfx"
+          $certificatePath = Join-Path $env:RUNNER_TEMP "ducktube-signing.pfx"
           [System.IO.File]::WriteAllBytes(
             $certificatePath,
             [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)
@@ -173,10 +173,37 @@ jobs:
           if [ -n "${WINDOWS_SIGNING_THUMBPRINT:-}" ]; then
             export TAURI_CONFIG="{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"${WINDOWS_SIGNING_THUMBPRINT}\",\"digestAlgorithm\":\"sha256\"}}}"
           fi
-          pnpm tauri build \
-            --ci \
-            --target "$RELEASE_TARGET" \
-            --bundles "$RELEASE_BUNDLES"
+          # macOS 上 hdiutil create 偶发 "Resource busy"（新卷被 XProtect / Spotlight
+          # 抢占，见 actions/runner-images#7522），与产物无关、重跑通常即过。
+          # 这里对 macOS 目标做有限重试：清理残留挂载与半成品镜像后再试；
+          # 编译产物已缓存，重试只需数秒。签名 / 公证随每次 build 自动重跑，不受影响。
+          max_attempts=3
+          attempt=1
+          is_macos=false
+          case "$RELEASE_TARGET" in
+            *-apple-darwin) is_macos=true ;;
+          esac
+          while true; do
+            if pnpm tauri build \
+              --ci \
+              --target "$RELEASE_TARGET" \
+              --bundles "$RELEASE_BUNDLES"
+            then
+              break
+            fi
+            if [ "$is_macos" = false ] || [ "$attempt" -ge "$max_attempts" ]; then
+              exit 1
+            fi
+            echo "::warning::tauri build 失败（第 ${attempt}/${max_attempts} 次），清理后重试"
+            hdiutil info || true
+            for volume in /Volumes/DuckTube*; do
+              [ -d "$volume" ] && hdiutil detach "$volume" -force || true
+            done
+            rm -f src-tauri/target/"$RELEASE_TARGET"/release/bundle/dmg/rw.*.dmg
+            sync || true
+            sleep 10
+            attempt=$((attempt + 1))
+          done
 
       - name: Stage release artifacts
         run: >-
@@ -220,11 +247,11 @@ jobs:
         run: |
           set -euo pipefail
           expected=(
-            "aarch64-apple-darwin/FouTube_${VERSION}_aarch64.dmg"
-            "x86_64-apple-darwin/FouTube_${VERSION}_x86_64.dmg"
-            "x86_64-pc-windows-msvc/FouTube_${VERSION}_x64-setup.exe"
-            "x86_64-unknown-linux-gnu/FouTube_${VERSION}_amd64.AppImage"
-            "x86_64-unknown-linux-gnu/FouTube_${VERSION}_amd64.deb"
+            "aarch64-apple-darwin/DuckTube_${VERSION}_aarch64.dmg"
+            "x86_64-apple-darwin/DuckTube_${VERSION}_x86_64.dmg"
+            "x86_64-pc-windows-msvc/DuckTube_${VERSION}_x64-setup.exe"
+            "x86_64-unknown-linux-gnu/DuckTube_${VERSION}_amd64.AppImage"
+            "x86_64-unknown-linux-gnu/DuckTube_${VERSION}_amd64.deb"
           )
           for file in "${expected[@]}"; do
             if [ ! -s "staging/$file" ]; then
@@ -249,4 +276,4 @@ jobs:
             --verify-tag \
             --draft \
             --generate-notes \
-            --title "FouTube $TAG"
+            --title "DuckTube $TAG"

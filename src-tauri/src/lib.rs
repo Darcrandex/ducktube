@@ -38,5 +38,5 @@ pub fn run() {
             commands::open_url,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FouTube");
+        .expect("error while running DuckTube");
 }

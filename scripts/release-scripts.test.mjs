@@ -31,7 +31,7 @@ test("nextVersion accepts explicit upgrades and rejects downgrades", () => {
 });
 
 test("stageReleaseArtifacts creates unique canonical names for every target", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "foutube-stage-test-"));
+	const root = mkdtempSync(join(tmpdir(), "ducktube-stage-test-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const staged = join(root, "staged");
 	const write = (path, content) => {
@@ -42,12 +42,12 @@ test("stageReleaseArtifacts creates unique canonical names for every target", (t
 	for (const target of Object.keys(TARGETS)) {
 		const bundleDir = join(root, "bundles", target, "bundle");
 		const fixtures = {
-			"aarch64-apple-darwin": [["dmg", "FouTube_0.1.5_aarch64.dmg"]],
-			"x86_64-apple-darwin": [["dmg", "FouTube_0.1.5_x64.dmg"]],
-			"x86_64-pc-windows-msvc": [["nsis", "FouTube_0.1.5_x64-setup.exe"]],
+			"aarch64-apple-darwin": [["dmg", "DuckTube_0.1.5_aarch64.dmg"]],
+			"x86_64-apple-darwin": [["dmg", "DuckTube_0.1.5_x64.dmg"]],
+			"x86_64-pc-windows-msvc": [["nsis", "DuckTube_0.1.5_x64-setup.exe"]],
 			"x86_64-unknown-linux-gnu": [
-				["deb", "foutube_0.1.5_amd64.deb"],
-				["appimage", "foutube_0.1.5_amd64.AppImage"],
+				["deb", "ducktube_0.1.5_amd64.deb"],
+				["appimage", "ducktube_0.1.5_amd64.AppImage"],
 			],
 		}[target];
 		for (const [dir, name] of fixtures) {
@@ -75,7 +75,7 @@ test("stageReleaseArtifacts creates unique canonical names for every target", (t
 });
 
 test("release script bumps versions, commits, tags and pushes atomically", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "foutube-release-e2e-"));
+	const root = mkdtempSync(join(tmpdir(), "ducktube-release-e2e-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const repo = join(root, "repo");
 	const remote = join(root, "remote.git");
@@ -84,15 +84,15 @@ test("release script bumps versions, commits, tags and pushes atomically", (t) =
 
 	mkdirSync(join(repo, "src-tauri"), { recursive: true });
 	cpSync(SCRIPTS_DIR, join(repo, "scripts"), { recursive: true });
-	writeFileSync(join(repo, "package.json"), '{\n  "name": "foutube",\n  "version": "0.1.5"\n}\n');
+	writeFileSync(join(repo, "package.json"), '{\n  "name": "ducktube",\n  "version": "0.1.5"\n}\n');
 	writeFileSync(join(repo, "src-tauri", "tauri.conf.json"), '{\n  "version": "0.1.5"\n}\n');
 	writeFileSync(
 		join(repo, "src-tauri", "Cargo.toml"),
-		'[package]\nname = "foutube"\nversion = "0.1.5"\n',
+		'[package]\nname = "ducktube"\nversion = "0.1.5"\n',
 	);
 	writeFileSync(
 		join(repo, "src-tauri", "Cargo.lock"),
-		'[[package]]\nname = "foutube"\nversion = "0.1.5"\n',
+		'[[package]]\nname = "ducktube"\nversion = "0.1.5"\n',
 	);
 
 	git(root, ["init", "--bare", "-b", "main", remote]);
@@ -119,7 +119,7 @@ test("release script bumps versions, commits, tags and pushes atomically", (t) =
 	assert.equal(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).version, "0.1.6");
 	assert.match(readFileSync(join(repo, "src-tauri", "tauri.conf.json"), "utf8"), /"version": "0\.1\.6"/);
 	assert.match(readFileSync(join(repo, "src-tauri", "Cargo.toml"), "utf8"), /version = "0\.1\.6"/);
-	assert.match(readFileSync(join(repo, "src-tauri", "Cargo.lock"), "utf8"), /name = "foutube"\nversion = "0\.1\.6"/);
+	assert.match(readFileSync(join(repo, "src-tauri", "Cargo.lock"), "utf8"), /name = "ducktube"\nversion = "0\.1\.6"/);
 	assert.equal(git(repo, ["log", "-1", "--pretty=%s"]), "chore: release v0.1.6");
 	assert.equal(git(repo, ["cat-file", "-t", "refs/tags/v0.1.6"]), "tag");
 	assert.equal(git(remote, ["rev-parse", "refs/tags/v0.1.6^{commit}"]), git(repo, ["rev-parse", "HEAD"]));
@@ -127,7 +127,7 @@ test("release script bumps versions, commits, tags and pushes atomically", (t) =
 });
 
 test("release script refuses to run with uncommitted changes", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "foutube-release-dirty-"));
+	const root = mkdtempSync(join(tmpdir(), "ducktube-release-dirty-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 
@@ -135,8 +135,8 @@ test("release script refuses to run with uncommitted changes", (t) => {
 	cpSync(SCRIPTS_DIR, join(root, "scripts"), { recursive: true });
 	writeFileSync(join(root, "package.json"), '{ "version": "0.1.5" }\n');
 	writeFileSync(join(root, "src-tauri", "tauri.conf.json"), '{ "version": "0.1.5" }\n');
-	writeFileSync(join(root, "src-tauri", "Cargo.toml"), '[package]\nname = "foutube"\nversion = "0.1.5"\n');
-	writeFileSync(join(root, "src-tauri", "Cargo.lock"), '[[package]]\nname = "foutube"\nversion = "0.1.5"\n');
+	writeFileSync(join(root, "src-tauri", "Cargo.toml"), '[package]\nname = "ducktube"\nversion = "0.1.5"\n');
+	writeFileSync(join(root, "src-tauri", "Cargo.lock"), '[[package]]\nname = "ducktube"\nversion = "0.1.5"\n');
 	git(["init", "-b", "main"]);
 	git(["config", "user.email", "test@example.com"]);
 	git(["config", "user.name", "Test"]);

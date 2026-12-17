@@ -1,12 +1,12 @@
 [package]
-name = "foutube"
+name = "ducktube"
 version = "0.1.13"
-description = "FouTube - a modern YouTube downloader based on yt-dlp"
-authors = ["FouTube"]
+description = "DuckTube - a modern YouTube downloader based on yt-dlp"
+authors = ["DuckTube"]
 edition = "2021"
 
 [lib]
-name = "foutube_lib"
+name = "ducktube_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

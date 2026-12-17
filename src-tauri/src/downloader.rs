@@ -14,9 +14,9 @@ use crate::models::{
     AppSettings, DownloadRequest, ProgressPayload, TaskStatus, VideoFormat, VideoInfo,
 };
 
-const PROGRESS_PREFIX: &str = "FOUTUBE|";
+const PROGRESS_PREFIX: &str = "DUCKTUBE|";
 // 下载完成、文件移动到最终位置后由 yt-dlp 打印的真实路径，用独立前缀与进度输出区分。
-const FILE_PREFIX: &str = "FOUTUBEFile|";
+const FILE_PREFIX: &str = "DUCKTUBEFile|";
 
 fn concurrency_limit(settings: &AppSettings) -> usize {
     settings.concurrent_downloads.max(1) as usize
@@ -628,7 +628,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("foutube_cleanup_test_{}", unique));
+        let dir = std::env::temp_dir().join(format!("ducktube_cleanup_test_{}", unique));
         std::fs::create_dir_all(&dir).unwrap();
 
         // 本任务的临时文件：DASH 分离流 + 合并前 .part，均含 [vidA]
@@ -665,7 +665,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("foutube_cleanup_test_{}", unique));
+        let dir = std::env::temp_dir().join(format!("ducktube_cleanup_test_{}", unique));
         std::fs::create_dir_all(&dir).unwrap();
 
         let part = dir.join("A [vidA].mp4.part");

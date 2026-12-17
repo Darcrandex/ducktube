@@ -175,7 +175,7 @@ async function main() {
   }
   const cfg = TARGETS[target];
   const tmpRoot = process.env.RUNNER_TEMP
-    ? join(process.env.RUNNER_TEMP, `foutube-binaries-${target}`)
+    ? join(process.env.RUNNER_TEMP, `ducktube-binaries-${target}`)
     : join(ROOT, ".tmp-binaries", target);
   const installed = [];
 

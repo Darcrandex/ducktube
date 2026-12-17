@@ -129,7 +129,7 @@ async fn probe_cookie_file(app: &AppHandle, path: &str) -> (CheckStatus, String)
         Err(e) => return (CheckStatus::Warn, format!("无法启动 yt-dlp：{}。{}", e, note)),
     };
     match cmd
-        .args(["--cookies", path, "--no-warnings", "foutube-invalid-url"])
+        .args(["--cookies", path, "--no-warnings", "ducktube-invalid-url"])
         .output()
         .await
     {
@@ -190,7 +190,7 @@ async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus,
             "--cookies-from-browser",
             browser,
             "--no-warnings",
-            "foutube-invalid-url",
+            "ducktube-invalid-url",
         ])
         .output()
         .await
@@ -285,7 +285,7 @@ fn probe_download_dir(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, 
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return (CheckStatus::Error, format!("无法创建目录：{}", e));
     }
-    let probe = dir.join(".foutube_write_test");
+    let probe = dir.join(".ducktube_write_test");
     match std::fs::write(&probe, b"") {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);

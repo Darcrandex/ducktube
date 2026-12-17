@@ -6,7 +6,7 @@ import { checkForUpdate, currentVersion, type UpdateInfo } from "@/lib/updater";
 import { cn } from "@/lib/utils";
 
 // 用户选择「忽略此版本」后，把该版本号记在本地，之后不再提示这个版本。
-const IGNORED_VERSION_KEY = "foutube.ignoredUpdateVersion";
+const IGNORED_VERSION_KEY = "ducktube.ignoredUpdateVersion";
 
 export function UpdateChecker() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null);

@@ -45,7 +45,7 @@ pub(crate) fn optional_note() -> &'static str {
 }
 
 // 用无效 URL 让 yt-dlp 只完成初始化（含读取浏览器 Cookies）后退出，不产生网络请求。
-const PROBE_URL: &str = "foutube-invalid-url";
+const PROBE_URL: &str = "ducktube-invalid-url";
 
 // 单个浏览器 Cookies 探测的硬超时。Chrome / Edge 运行时会锁住 Cookies 数据库，
 // yt-dlp 复制失败可能长时间挂起；这里保证读取操作不会被任何一个浏览器卡死。
@@ -288,7 +288,7 @@ pub async fn fetch_from_browser(app: &AppHandle, browser: &str) -> AppResult<Coo
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!(
-        "foutube-cookie-probe-{}-{}.txt",
+        "ducktube-cookie-probe-{}-{}.txt",
         std::process::id(),
         nanos
     ));
@@ -379,7 +379,7 @@ mod tests {
             "error: does not look like a netscape format cookies file"
         ));
         assert!(!is_cookie_error_text(
-            "error: [generic] 'foutube-invalid-url' is not a valid url"
+            "error: [generic] 'ducktube-invalid-url' is not a valid url"
         ));
     }
 

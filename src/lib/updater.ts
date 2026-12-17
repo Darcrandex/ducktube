@@ -2,7 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import pkg from "../../package.json";
 
 // 更新清单来源：GitHub 正式发布（latest 自动排除草稿与预发布）。
-const REPO = "Darcrandex/foutube";
+const REPO = "Darcrandex/DuckTube";
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const REQUEST_TIMEOUT_MS = 8000;
 

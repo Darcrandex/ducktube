@@ -1,4 +1,4 @@
-# FouTube 开发方案
+# DuckTube 开发方案
 
 > 基于开源项目 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 构建的全新 UI YouTube 视频下载器。
 >
@@ -94,7 +94,7 @@ yt-dlp 官方明确建议：**集成时不要解析普通 stdout**，而应使�
 ### 3.3 推荐目录结构
 
 ```
-yt-fuload/
+ducktube/
 ├── src/                        # React 前端
 │   ├── components/             # UI 组件
 │   ├── stores/                 # Zustand 状态（队列、设置）

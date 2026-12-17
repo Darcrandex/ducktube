@@ -1,8 +1,8 @@
-# FouTube
+# DuckTube
 
 > 基于 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 构建的现代化桌面视频下载器 —— 全新 UI、轻量跨平台（macOS / Windows / Linux）。
 
-FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴链接即可解析视频信息，按清晰度选择格式，支持视频 / 纯音频下载、并发队列、实时进度、取消与重试，并内置浏览器 Cookies、Player client 与一键环境检测，无需接触命令行即可完成下载。
+DuckTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴链接即可解析视频信息，按清晰度选择格式，支持视频 / 纯音频下载、并发队列、实时进度、取消与重试，并内置浏览器 Cookies、Player client 与一键环境检测，无需接触命令行即可完成下载。
 
 技术栈：**Tauri 2（Rust）+ React 18 + TypeScript + Vite + Tailwind CSS + Zustand**。
 
@@ -66,12 +66,12 @@ FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴�
 
 - 后端以**独立子进程**方式调用 yt-dlp：解析使用 `--dump-single-json`，下载使用 `--progress-template` 与 `--print after_move:...` 输出结构化进度与最终文件路径，避免解析普通 stdout
 - 前后端通过 Tauri IPC 命令与 `download://progress` 事件通信
-- 设置保存在应用数据目录的 `settings.json`（identifier：`com.foutube.app`）
+- 设置保存在应用数据目录的 `settings.json`（identifier：`com.ducktube.app`）
 
 ### 目录结构
 
 ```
-yt-fuload/
+ducktube/
 ├── src/                        # React 前端
 │   ├── components/             # 链接输入、格式选择、下载队列、设置抽屉、主题切换
 │   ├── hooks/                  # 下载事件订阅、主题应用

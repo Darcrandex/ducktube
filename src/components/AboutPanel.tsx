@@ -54,7 +54,7 @@ const FEATURES = [
 ] as const;
 
 // 项目仓库地址，点击用系统默认浏览器打开。
-const REPO_URL = "https://github.com/Darcrandex/foutube";
+const REPO_URL = "https://github.com/Darcrandex/DuckTube";
 
 // 相关开源项目链接，点击用系统默认浏览器打开。
 const LINKS = [
@@ -105,7 +105,7 @@ export function AboutPanel() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="关于 FouTube"
+        aria-label="关于 DuckTube"
         className={cn(
           "fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-300",
           open ? "opacity-100" : "pointer-events-none opacity-0",
@@ -132,7 +132,7 @@ export function AboutPanel() {
               <Download className="h-7 w-7" />
             </div>
             <h2 className="mt-3 flex items-center gap-1.5 text-xl font-semibold tracking-tight">
-              FouTube
+              DuckTube
               <Sparkles className="h-4 w-4 text-primary" />
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -146,7 +146,7 @@ export function AboutPanel() {
           {/* 内容区 */}
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              FouTube 将强大的 yt-dlp 引擎封装进原生桌面应用：粘贴链接即可解析视频信息，按清晰度选择格式，无需接触命令行即可完成下载。
+              DuckTube 将强大的 yt-dlp 引擎封装进原生桌面应用：粘贴链接即可解析视频信息，按清晰度选择格式，无需接触命令行即可完成下载。
             </p>
 
             {/* 项目仓库 */}
@@ -160,7 +160,7 @@ export function AboutPanel() {
                 项目仓库
               </span>
               <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-                <span className="truncate">github.com/Darcrandex/foutube</span>
+                <span className="truncate">github.com/Darcrandex/DuckTube</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </span>
             </button>
@@ -219,7 +219,7 @@ export function AboutPanel() {
 
           {/* 底部 */}
           <div className="flex items-center justify-between gap-3 border-t px-6 py-3">
-            <span className="text-[11px] text-muted-foreground">FouTube · v{version}</span>
+            <span className="text-[11px] text-muted-foreground">DuckTube · v{version}</span>
             <span className="text-[11px] text-muted-foreground">Tauri 2 · React · TypeScript</span>
           </div>
         </div>
