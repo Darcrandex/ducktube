@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 发布辅助脚本：自动递增版本号 -> 生成 release commit -> 打 annotated tag。
-// 用法：pnpm release [patch|minor|major] [--push] [--dry-run]
-// 默认 patch；版本号从 package.json 读取并自动递增。
+// 发布辅助脚本：自动递增版本号 -> 生成 release commit -> 打 annotated tag -> 推送到仓库。
+// 用法：pnpm release [patch|minor|major] [--no-push] [--dry-run]
+// 默认 patch，默认推送分支与 tag；版本号从 package.json 读取并自动递增。
+// --push 保留为兼容写法（等价于默认行为）；不想推送时用 --no-push。
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -62,7 +63,18 @@ function bumpVersion(current, segment) {
 
 function main() {
   const args = process.argv.slice(2);
-  const shouldPush = args.includes("--push");
+  const knownFlags = ["--push", "--no-push", "--dry-run"];
+  const unknownFlags = args.filter(
+    (arg) => arg.startsWith("--") && !knownFlags.includes(arg),
+  );
+  if (unknownFlags.length) {
+    throw new Error(`未知参数: ${unknownFlags.join(", ")}`);
+  }
+  if (args.includes("--push") && args.includes("--no-push")) {
+    throw new Error("--push 与 --no-push 不能同时使用");
+  }
+  // 默认推送；--push 仅为旧用法兼容，--no-push 用于只打本地 tag 的验证场景。
+  const shouldPush = !args.includes("--no-push");
   const dryRun = args.includes("--dry-run");
   const positional = args.filter((arg) => !arg.startsWith("--"));
 
@@ -104,8 +116,14 @@ function main() {
   if (remoteCheck.status === 0) {
     throw new Error(`远程已存在 tag ${tag}`);
   }
-  if (remoteCheck.status !== 2 && remoteCheck.status !== null) {
-    console.warn(`警告: 无法检查远程 tag（网络异常？）: ${remoteCheck.stderr.trim()}`);
+  if (remoteCheck.error || (remoteCheck.status !== 0 && remoteCheck.status !== 2)) {
+    const reason =
+      remoteCheck.error?.message ?? remoteCheck.stderr.trim() ?? "未知错误";
+    if (shouldPush && !dryRun) {
+      // 默认推送时，连不上远端就立刻中止，避免改完版本却推不上去。
+      throw new Error(`无法连接远端 origin，已中止发布（未改动任何文件）:\n${reason}`);
+    }
+    console.warn(`警告: 无法检查远程 tag（网络异常？）: ${reason}`);
   }
 
   // 更新四处版本号。
@@ -144,6 +162,11 @@ function main() {
     console.log(`dry-run: ${pkg.version} -> ${version} (${segment})`);
     console.log(`dry-run: 将更新 ${changedFiles.join(", ")}`);
     console.log(`dry-run: 将提交 chore: release ${tag} 并创建 tag ${tag}`);
+    console.log(
+      shouldPush
+        ? `dry-run: 将推送 origin ${branch} 和 origin ${tag}（用 --no-push 可跳过）`
+        : "dry-run: 不会推送（--no-push）",
+    );
     return;
   }
 
@@ -161,11 +184,22 @@ function main() {
   console.log(`已创建 tag: ${tag}`);
 
   if (shouldPush) {
-    gitOrThrow(["push", "origin", branch]);
-    gitOrThrow(["push", "origin", tag]);
-    console.log(`已推送 ${branch} 和 ${tag}`);
+    try {
+      // 顺序很重要：先推分支再推 tag，否则 CI checkout 时可能找不到 commit。
+      gitOrThrow(["push", "origin", branch]);
+      console.log(`已推送分支 origin/${branch}`);
+      gitOrThrow(["push", "origin", tag]);
+      console.log(`已推送 tag origin/${tag}`);
+      console.log("GitHub Actions 应已触发，请到仓库 Actions 页查看构建。");
+    } catch (error) {
+      console.error(`推送失败：${error instanceof Error ? error.message : error}`);
+      console.error("本地提交与 tag 已创建，可手动补推：");
+      console.error(`  git push origin ${branch}`);
+      console.error(`  git push origin ${tag}`);
+      process.exit(1);
+    }
   } else {
-    console.log("如需触发发布，请执行:");
+    console.log("未推送。如需触发发布，请执行:");
     console.log(`  git push origin ${branch}`);
     console.log(`  git push origin ${tag}`);
   }
