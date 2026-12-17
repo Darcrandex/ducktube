@@ -160,41 +160,44 @@ pnpm tauri build
 - Windows：建议代码签名以规避 SmartScreen 提示。
 - Linux：注意 sidecar 需保留可执行权限。
 
-### 6.1 GitHub Actions 自动构建（推荐）
+### 6.1 GitHub Actions 手动构建（推荐）
 
 已提供 `.github/workflows/release.yml` 与 `scripts/prepare-binaries.mjs`：
 
-- 触发方式：推送 `v*` 标签，例如 `v0.1.0`
+- 触发方式：**只在 GitHub Actions 页面手动 Run workflow**，填写要构建的 tag（例如 `v0.1.3`）；推送 tag 不会自动触发构建
 - 构建矩阵：macOS arm64、macOS x86_64、Windows x64、Linux x64
-- 每个 job 先按 `TARGET_TRIPLE` 下载当前平台的四个 sidecar，再执行 `pnpm tauri build`
+- 每个 job 先 checkout 到填写的 tag，再按 `TARGET_TRIPLE` 下载当前平台的四个 sidecar，执行 `pnpm tauri build`
 - yt-dlp / ffmpeg / ffprobe / deno 全部由 CI 按需下载，不提交进仓库
 - 产物上传到**草稿 Release**，人工确认后再正式发布
 
-首次发布推荐用脚本完成版本更新、打 tag 并推送（推送 tag 即触发 Actions）：
+发布流程：
 
 ```bash
 # 1. 先提交业务代码
 git add .
 git commit -m "feat: 你的改动"
 
-# 2. 自动递增版本（默认补丁）、生成 release commit、打 tag，并推送分支与 tag
-pnpm release          # 0.1.0 -> 0.1.1
-pnpm release minor    # 0.1.0 -> 0.2.0
-pnpm release major    # 0.1.0 -> 1.0.0
+# 2. 自动递增版本（默认补丁）、生成 release commit 和 tag（不推送、不触发构建）
+pnpm release          # 例如 0.1.3 -> 0.1.4
+pnpm release minor
+pnpm release major
 
-# 只想本地验证、暂不触发构建时：
-pnpm release --no-push
+# 3. 把分支和 tag 推到 GitHub（不会触发构建）
+git push origin main
+git push origin v0.1.4
 ```
 
-`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag。默认推送顺序为分支、tag，确保 CI checkout 能找到对应 commit。
+第 4 步：到仓库 **Actions → Release → Run workflow**，填入 `v0.1.4` 手动触发构建。
+
+`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag。默认只创建本地提交和 tag。
 
 - 更新段位：`patch`（默认）/ `minor` / `major`
-- 默认推送分支和 tag 到 `origin`；`--no-push` 只创建本地提交和 tag
-- `--push` 为兼容旧用法的写法，与默认行为一致
+- 默认不推送；`--push` 可额外推送分支和 tag，但同样不会触发构建
+- `--no-push` 为兼容空操作（默认即不推送）
 - 加 `--dry-run` 只预览不改动：`pnpm release minor --dry-run`
-- 执行前工作区必须干净（业务代码需先提交）；远端不可达时会在改动文件前中止
+- 执行前工作区必须干净（业务代码需先提交）；使用 `--push` 时远端不可达会在改动文件前中止
 
-> 当前版本为 `0.1.1`。若要直接发布某个 tag 而不递增版本，手动执行 `git tag vX.Y.Z && git push origin vX.Y.Z`。
+> 版本号以 `package.json` 为准。若要为已有 tag 构建而不递增版本，手动执行 `git tag vX.Y.Z && git push origin vX.Y.Z`，然后在 Actions 页填写该 tag。
 
 > 前提：仓库已推送到 GitHub。macOS 签名/公证、Windows 代码签名的证书步骤仍以注释形式留在 workflow 中，配置证书后再启用；它们只影响 Gatekeeper / SmartScreen 提示，不影响 updater 签名（见 6.2）。
 
@@ -230,7 +233,9 @@ pnpm tauri signer generate -- -w ~/.tauri/foutube.key
 
 workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，Tauri 会自动按空密码处理。
 
-> **排障：日志报 `failed to decode secret key: incorrect updater private key password: Missing comment in secret key`**
+> **排障：日志报 `failed to decode secret key: ...`**
+>
+> 常见两种：`Missing comment in secret key`（私钥内容不完整，漏了首行）和 `Invalid symbol 37, offset 348`（私钥末尾多了字符）。
 >
 > 安装包本身已构建成功，失败发生在 updater 签名阶段，不是代码问题。`tauri signer generate` 写出的 `~/.tauri/foutube.key` 是 **base64 字符串**；如果先解码再手工复制，很容易漏掉第一行 `untrusted comment: ...`，Tauri 就会报这个错。注意密钥注释里的 `rsign encrypted secret key` 是 minisign 的固定格式，**空密码生成的密钥也是这样**，不能据此判断设过密码。
 >
@@ -246,12 +251,14 @@ workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNI
 > 提示 `Your file was signed successfully` 后再重设 Secret（用命令写入，避免复制粘贴漏行）：
 >
 > ```bash
-> # 私钥：直接用文件内容，不要解码、不要手工复制
-> printf %s "$(cat ~/.tauri/foutube.key)" | gh secret set TAURI_SIGNING_PRIVATE_KEY
+> # 私钥：直接从文件写入，最稳妥；不要解码，也不要从终端输出里复制
+> gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/foutube.key
 >
 > # 只有生成时设过 passphrase 才需要下面这一项，且必须与生成时完全一致
 > # printf %s '你的密码' | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 > ```
+>
+> 若报 `Invalid symbol 37, offset 348`：37 是 `%` 的 ASCII 码，348 正好是私钥文件长度，说明 secret 末尾多了一个 `%`。这通常是从 zsh 终端 `cat` 输出复制时，把 zsh 在文件末尾（无换行）显示的反色 `%` 标记一起复制进去了。用上面的 `<` 重定向方式重设即可。
 >
 > 若已误建 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（尤其是非空值），用 `gh secret delete TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 删除后再重跑。
 >
