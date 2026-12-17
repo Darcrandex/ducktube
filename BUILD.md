@@ -194,9 +194,47 @@ git push origin v0.1.1
 - 加 `--dry-run` 只预览不改动：`pnpm release minor --dry-run`
 - 执行前工作区必须干净（业务代码需先提交）
 
-> 当前版本为 `0.1.0`。若要直接发布第一个 tag `v0.1.0`（不递增版本），手动执行 `git tag v0.1.0 && git push origin v0.1.0`。
+> 当前版本为 `0.1.1`。若要直接发布某个 tag 而不递增版本，手动执行 `git tag vX.Y.Z && git push origin vX.Y.Z`。
 
-> 前提：仓库已推送到 GitHub。签名与公证步骤目前以注释形式留在 workflow 中，配置证书后再启用。
+> 前提：仓库已推送到 GitHub。macOS 签名/公证、Windows 代码签名的证书步骤仍以注释形式留在 workflow 中，配置证书后再启用；它们只影响 Gatekeeper / SmartScreen 提示，不影响 updater 签名（见 6.2）。
+
+### 6.2 应用内自动更新（updater）密钥配置
+
+项目已接入 `tauri-plugin-updater`，`-updater` 的构建产物（`.sig` + `latest.json`）由 CI 自动生成并上传。**updater 强制签名**，启用前必须生成一对密钥并配置两处：
+
+**第一步：生成签名密钥（在本地执行一次，务必妥善保存）**
+
+```bash
+pnpm tauri signer generate -- -w ~/.tauri/foutube.key
+```
+
+会生成两个文件：
+
+- `~/.tauri/foutube.key` —— **私钥**，用于签名安装包，绝不能泄露或丢失（丢失后已安装用户将无法收到后续更新）
+- `~/.tauri/foutube.key.pub` —— **公钥**，可公开
+
+若生成时设置了 passphrase，记住它，下面要用。
+
+**第二步：把公钥填入 `src-tauri/tauri.conf.json`**
+
+将 `plugins.updater.pubkey` 的占位值 `PLACEHOLDER_PUBLIC_KEY_REPLACE_ME` 替换为公钥文件的**完整内容**（PEM 字符串本身，不是文件路径）。
+
+**第三步：把私钥配到 GitHub Secrets**
+
+在仓库 **Settings → Secrets and variables → Actions** 新建两个 secret：
+
+| Secret 名 | 值 |
+|---|---|
+| `TAURI_SIGNING_PRIVATE_KEY` | 私钥文件的完整内容（PEM 字符串），不是路径 |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成密钥时设的 passphrase；没有设则留空或建一个空值 secret |
+
+workflow 已引用这两个 secret，build 时注入 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，产物即可正确签名。
+
+**第四步：正式发布（关键）**
+
+updater 的 endpoint 是 `/releases/latest/download/latest.json`。**草稿 Release 不会成为 latest**，因此每次发布必须在草稿里确认产物无误后点 **Publish release** 正式发布，客户端才能检测到更新。
+
+> 当前客户端检测逻辑尚未接入（仅完成配置层）。接入后：启动时静默检测 + 顶栏手动入口；`check()` → `downloadAndInstall()` → `relaunch()`。旧的 v0.1.1 用户因未带 updater 插件收不到更新，属正常现象。
 
 ---
 
