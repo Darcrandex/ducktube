@@ -5,6 +5,9 @@ node_modules/
 dist/
 out/
 .tmp-binaries/
+release-artifacts/
+staging/
+release/
 
 # Tauri build output
 src-tauri/target/

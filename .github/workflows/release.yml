@@ -1,84 +1,112 @@
 name: Release
 
-# 仅手动触发：默认使用仓库里最新的 v* tag 构建，无需输入。
-# 如需构建旧 tag，可在 Run workflow 时填写 tag_name 覆盖。
+# 发布脚本把 annotated tag 推送到仓库后自动构建，并在全部平台成功后创建草稿 Release。
 on:
-  workflow_dispatch:
-    inputs:
-      tag_name:
-        description: "要构建的 tag（留空则自动使用最新 v* tag）"
-        required: false
-        type: string
+  push:
+    tags:
+      - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22.24.0"
+  RUST_VERSION: "1.100.1"
 
 jobs:
+  validate:
+    name: Validate release
+    runs-on: ubuntu-22.04
+    environment: release
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check frontend build
+        run: pnpm build
+
+      - name: Validate release metadata
+        id: release
+        run: node scripts/check-release.mjs --tagged --github-output
+
+      - name: Install minisign verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Verify updater signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/verify-signing-key.mjs
+
   build:
     name: Build ${{ matrix.target }}
+    needs: validate
+    runs-on: ${{ matrix.platform }}
+    environment: release
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - platform: macos-15
             target: aarch64-apple-darwin
-          - platform: macos-latest
+            bundles: app,dmg
+          - platform: macos-15-intel
             target: x86_64-apple-darwin
-          - platform: windows-latest
+            bundles: app,dmg
+          - platform: windows-2022
             target: x86_64-pc-windows-msvc
+            bundles: nsis
           - platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-
-    runs-on: ${{ matrix.platform }}
+            bundles: deb,appimage
 
     steps:
-      # 先拉取完整历史（含所有 tag），才能解析出最新版本号。
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate.outputs.source_sha }}
           fetch-depth: 0
 
-      - name: Resolve release tag
-        id: release_tag
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag_name }}
-        run: |
-          TAG="$INPUT_TAG"
-          if [ -z "$TAG" ]; then
-            TAG=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
-          fi
-          if [ -z "$TAG" ]; then
-            echo "::error::未找到 v* 格式的 tag，请先推送版本 tag"
-            exit 1
-          fi
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "::error::tag $TAG 不存在于仓库，请先推送"
-            exit 1
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "使用 tag: $TAG"
-
-      - name: Checkout release tag
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.release_tag.outputs.tag }}
-          fetch-depth: 0
-
-      # pnpm 11.x 要求 Node >= 22.13；必须先装 Node 再让 pnpm 使用，
-      # 否则 pnpm 会因缺少 node:sqlite 内置模块而启动失败。
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" \
+            --profile minimal \
+            --target "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -100,43 +128,136 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare sidecar binaries
+      - name: Prepare pinned sidecar binaries
         env:
           TARGET_TRIPLE: ${{ matrix.target }}
         run: pnpm prepare-binaries
 
-      # 私钥是单行 base64（A-Za-z0-9+/=）。从终端复制时 zsh 会在末尾显示一个
-      # 反色 % 标记，容易被一起粘进 secret，导致 Tauri 报 Invalid symbol 37。
-      # 这里统一剥掉非 base64 字符，避免Secret内容的小误差导致整个构建失败。
-      - name: Normalize updater signing key
+      - name: Import Windows signing certificate
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "::notice::未配置 WINDOWS_CERTIFICATE，本次仅生成未签名草稿"
+            exit 0
+          }
+          if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            Write-Error "已配置 WINDOWS_CERTIFICATE，但缺少 WINDOWS_CERTIFICATE_PASSWORD"
+            exit 1
+          }
+          $certificatePath = Join-Path $env:RUNNER_TEMP "foutube-signing.pfx"
+          [System.IO.File]::WriteAllBytes(
+            $certificatePath,
+            [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)
+          )
+          $securePassword = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate `
+            -FilePath $certificatePath `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -Password $securePassword
+          "WINDOWS_SIGNING_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: Build native bundles
         shell: bash
         env:
-          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -z "$RAW_KEY" ]; then
-            echo "::error::未配置 TAURI_SIGNING_PRIVATE_KEY secret"
-            exit 1
-          fi
-          CLEAN=$(printf '%s' "$RAW_KEY" | tr -d '\r\n\t %')
-          echo "私钥长度: 原始 ${#RAW_KEY} -> 清理后 ${#CLEAN}"
-          echo "TAURI_SIGNING_PRIVATE_KEY=$CLEAN" >> "$GITHUB_ENV"
-
-      # 如需 macOS 签名/公证或 Windows 代码签名，可在下方 build 步骤前添加证书导入步骤，
-      # 并通过 secrets 传入 APPLE_* / WINDOWS_CERTIFICATE* 环境变量。
-
-      - name: Build and upload release assets
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # updater 强制签名：私钥内容与密码从 GitHub Secrets 注入。
-          # 私钥是 signer generate 输出的一行 base64 字符串（不要解码）；
-          # 空密码生成的密钥不需要配置 PASSWORD，未设置时 Tauri 会按空密码处理。
-          # 私钥由上面的 Normalize 步骤写入 GITHUB_ENV（已清理多余字符）。
+          RELEASE_TARGET: ${{ matrix.target }}
+          RELEASE_BUNDLES: ${{ matrix.bundles }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS 代码签名与公证；未配置时仍可生成仅供内部验收的草稿。
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          for name in \
+            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          do
+            if [ -z "${!name:-}" ]; then
+              unset "$name"
+            fi
+          done
+          if [ -n "${WINDOWS_SIGNING_THUMBPRINT:-}" ]; then
+            export TAURI_CONFIG="{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"${WINDOWS_SIGNING_THUMBPRINT}\",\"digestAlgorithm\":\"sha256\"}}}"
+          fi
+          pnpm tauri build \
+            --ci \
+            --target "$RELEASE_TARGET" \
+            --bundles "$RELEASE_BUNDLES"
+
+      - name: Stage release artifacts
+        run: >-
+          node scripts/stage-release-artifacts.mjs
+          --target "${{ matrix.target }}"
+          --version "${{ needs.validate.outputs.version }}"
+          --output release-artifacts
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          tagName: ${{ steps.release_tag.outputs.tag }}
-          releaseName: FouTube ${{ steps.release_tag.outputs.tag }}
-          releaseDraft: true
-          prerelease: false
-          projectPath: .
-          args: --target ${{ matrix.target }}
+          name: release-${{ matrix.target }}
+          path: release-artifacts
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Create draft release
+    needs: [validate, build]
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: staging
+          merge-multiple: true
+
+      - name: Install minisign verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Assemble and verify release
+        run: >-
+          node scripts/assemble-release.mjs
+          --input staging
+          --output release
+          --version "${{ needs.validate.outputs.version }}"
+          --tag "${{ needs.validate.outputs.tag }}"
+          --repository "${{ github.repository }}"
+          --verify-signatures
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          gh release create "$TAG" release/* \
+            --verify-tag \
+            --draft \
+            --generate-notes \
+            --title "FouTube $TAG"

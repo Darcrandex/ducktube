@@ -10,6 +10,9 @@
     "preview": "vite preview",
     "prepare-binaries": "node scripts/prepare-binaries.mjs",
     "release": "node scripts/release.mjs",
+    "release:check": "node scripts/check-release.mjs",
+    "release:assemble": "node scripts/assemble-release.mjs",
+    "test:release": "node --test scripts/*.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

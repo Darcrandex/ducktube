@@ -133,7 +133,7 @@ pnpm tauri dev
 ```bash
 cd /Users/darcrand/vscode-workspace/apps/yt-fuload/src-tauri/binaries
 
-curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos \
+curl -L https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos \
   -o yt-dlp-aarch64-apple-darwin
 chmod +x yt-dlp-aarch64-apple-darwin
 ```
@@ -160,47 +160,103 @@ pnpm tauri build
 - Windows：建议代码签名以规避 SmartScreen 提示。
 - Linux：注意 sidecar 需保留可执行权限。
 
-### 6.1 GitHub Actions 手动构建（推荐）
+### 6.1 GitHub Actions 发布流水线
 
-已提供 `.github/workflows/release.yml` 与 `scripts/prepare-binaries.mjs`：
+发布分成“准备版本”和“自动构建”两段。版本脚本负责发布提交、annotated tag 和推送；tag 推送后由 GitHub Actions 自动构建，并创建等待人工确认的草稿 Release。
 
-- 触发方式：**只在 GitHub Actions 页面手动 Run workflow**，默认自动使用仓库里最新的 `v*` tag，无需填写；推送 tag 不会自动触发构建
-- 构建矩阵：macOS arm64、macOS x86_64、Windows x64、Linux x64
-- 每个 job 先 checkout 到填写的 tag，再按 `TARGET_TRIPLE` 下载当前平台的四个 sidecar，执行 `pnpm tauri build`
-- yt-dlp / ffmpeg / ffprobe / deno 全部由 CI 按需下载，不提交进仓库
-- 产物上传到**草稿 Release**，人工确认后再正式发布
-
-发布流程：
-
-```bash
-# 1. 先提交业务代码
-git add .
-git commit -m "feat: 你的改动"
-
-# 2. 自动递增版本（默认补丁）、生成 release commit、打 tag，并推送分支与 tag
-pnpm release          # 例如 0.1.3 -> 0.1.4
-pnpm release minor
-pnpm release major
+```text
+提交业务代码
+  → pnpm release
+  → 更新版本、创建 release commit 与 annotated tag
+  → 原子推送 main 和 tag
+  → Actions 自动触发
+  → 检查版本、前端构建、updater 公私钥
+  → 四平台并行构建并上传 Actions artifacts
+  → 汇总、验签、生成 latest.json 与 SHA256SUMS.txt
+  → 创建草稿 Release
+  → 真机验收后人工 Publish
 ```
 
-第 3 步：到仓库 **Actions → Release → Run workflow**，直接点运行即可，会自动构建最新的 `v0.1.4` tag。脚本推送分支和 tag **不会**触发构建；若要构建旧 tag，可在 Run workflow 时填写 `tag_name` 覆盖。
+#### 第一步：提交业务代码
 
-`pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag，并推送到 `origin`。
+先正常提交本次修复或功能：
 
-- 更新段位：`patch`（默认）/ `minor` / `major`
-- 默认推送分支和 tag 到 `origin`；`--no-push` 只创建本地提交和 tag
-- `--push` 为兼容写法，与默认行为一致
-- 推送不会触发构建，每次发布都要在 Actions 页手动运行 Release workflow
-- 加 `--dry-run` 只预览不改动：`pnpm release minor --dry-run`
-- 执行前工作区必须干净（业务代码需先提交）；使用 `--push` 时远端不可达会在改动文件前中止
+```bash
+git switch main
+git pull --ff-only
 
-> 版本号以 `package.json` 为准。若要为已有 tag 构建而不递增版本，手动执行 `git tag vX.Y.Z && git push origin vX.Y.Z`，然后在 Actions 页填写该 tag。
+git add .
+git commit -m "fix: 描述本次修复"
+```
 
-> 前提：仓库已推送到 GitHub。macOS 签名/公证、Windows 代码签名的证书步骤仍以注释形式留在 workflow 中，配置证书后再启用；它们只影响 Gatekeeper / SmartScreen 提示，不影响 updater 签名（见 6.2）。
+业务代码可以已经推送到 `main`，也可以只在本地提交；版本脚本会在最后把本地 `main` 上的提交一起原子推送。
+
+#### 第二步：运行版本脚本
+
+工作区必须干净，当前分支必须是 `main`：
+
+```bash
+pnpm release --dry-run       # 预览下一个 patch 版本
+pnpm release                  # 0.1.5 -> 0.1.6
+pnpm release minor            # 0.1.5 -> 0.2.0
+pnpm release major            # 0.1.5 -> 1.0.0
+pnpm release 0.3.0            # 明确指定更高的稳定版本
+```
+
+实际运行时会先确认：
+
+- 工作区没有未提交改动，当前分支是 `main`。
+- 远端 `main` 是本地 `main` 的祖先，避免覆盖远程提交。
+- 对应的本地和远程 tag 都不存在。
+
+检查通过后，脚本会自动：
+
+1. 同步 `package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 四处版本号。
+2. 创建 `chore: release vX.Y.Z` 提交。
+3. 创建 `vX.Y.Z` annotated tag。
+4. 用一次原子 push 同时推送 `main` 和 tag。
+
+`package.json` 是版本号的编辑入口；其他三处必须与它一致。版本只接受 `X.Y.Z` 稳定格式，不能低于当前版本。
+
+#### 第三步：Actions 自动构建
+
+推送 tag 会自动触发 `.github/workflows/release.yml`，不需要再进入 Actions 页面手动运行。workflow 依次执行：
+
+1. `validate`：确认 tag 与代码版本一致、tag 是 annotated tag 且指向当前提交，运行 `pnpm build` 并验证 updater 公私钥。
+2. `build`：macOS arm64、macOS x86_64、Windows x64、Linux x64 四个 job。
+3. `publish`：下载四份 Actions artifact，验证所有 updater 签名，生成唯一的 `latest.json` 和 `SHA256SUMS.txt`，最后创建草稿 Release。
+
+构建 job 只有 `contents: read` 权限，不能修改 GitHub Release。它们把规范化后的文件上传为临时 Actions artifact；只有 `publish` 拥有 `contents: write`。
+
+#### 固定的构建输入
+
+- runner 固定为 `macos-15`（arm64）、`macos-15-intel`、`windows-2022`、`ubuntu-22.04`。
+- Node 固定为 `22.24.0`，Rust 固定为 `1.100.1`，pnpm 使用 `package.json#packageManager` 锁定的版本。
+- GitHub Actions 依赖固定在 commit SHA，不使用可移动的 `@v*` 标签。
+- yt-dlp、ffmpeg、ffprobe、Deno 使用明确版本并校验 SHA-256，不再下载 `latest`。
+- 每个平台只传自己的 bundle target；macOS 两个架构的 updater 包会改成带 `aarch64` / `x86_64` 的唯一文件名，避免 `FouTube.app.tar.gz` 互相覆盖。
+
+#### 草稿 Release 与正式发布
+
+CI 只创建 **draft Release**。此时：
+
+- tag 已指向版本脚本创建的发布提交。
+- Release 包含各平台安装包、updater 包、`.sig`、`latest.json`、`SHA256SUMS.txt`。
+- 草稿不会成为 `/releases/latest`，现有用户不会收到更新。
+
+在草稿中人工验收安装、启动和从上一版本升级，再点击 **Publish release**。正式发布前不要让未签名、未公证的 macOS / Windows 包进入稳定通道。
+
+失败处理规则：
+
+- 原子推送失败：本地发布提交和 tag 会保留，按脚本输出的重试命令补推；不要再次运行版本脚本。
+- CI 基础设施临时失败：在 GitHub 的该次运行页点击 Re-run jobs。
+- 代码或构建失败：修复后提交新的业务 commit，再运行 `pnpm release patch` 产生下一个版本；不要移动已推送的 tag。
+- 草稿验收失败：删除草稿，修复后发布新的补丁版本。
+- 一旦正式发布：资产、签名和版本号不可覆盖或重用；问题通过更高的补丁版本修复。
 
 ### 6.2 应用内自动更新（updater）密钥配置
 
-项目已接入 `tauri-plugin-updater`，`-updater` 的构建产物（`.sig` + `latest.json`）由 CI 自动生成并上传。**updater 强制签名**，启用前必须生成一对密钥并配置两处：
+项目已接入 `tauri-plugin-updater`。每个平台的构建 job 生成 updater 包和 `.sig`；汇总 job 验证签名后统一生成 `latest.json`，不再让四个 job 并行覆盖同一个文件。**updater 强制签名**，启用前必须生成一对密钥并配置两处：
 
 **第一步：生成签名密钥（在本地执行一次，务必妥善保存）**
 
@@ -228,7 +284,7 @@ pnpm tauri signer generate -- -w ~/.tauri/foutube.key
 | `TAURI_SIGNING_PRIVATE_KEY` | **必填**：私钥文件的完整内容（一行 base64 字符串），不是路径，也不要解码 |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | **仅当生成密钥时设了 passphrase 才需要**；空密码生成的密钥不要创建此项，否则 Tauri 会拿这个密码解密并报 `Wrong password for that key` |
 
-workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，Tauri 会自动按空密码处理。
+workflow 会把这两个 secret 原样注入签名步骤，不会删除字符或改写私钥。空密码密钥不需要配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；workflow 会在值为空时移除该环境变量，让 Tauri 按空密码处理。
 
 > **排障：日志报 `failed to decode secret key: ...`**
 >
@@ -245,7 +301,7 @@ workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNI
 > rm -f /tmp/foutube-sign-test.txt /tmp/foutube-sign-test.txt.sig
 > ```
 >
-> 提示 `Your file was signed successfully` 后再重设 Secret（用命令写入，避免复制粘贴漏行）：
+> 提示 `Your file was signed successfully` 后重设 Secret。用命令从原始文件写入，避免复制粘贴混入提示符或漏行：
 >
 > ```bash
 > # 私钥：直接从文件写入，最稳妥；不要解码，也不要从终端输出里复制
@@ -255,7 +311,7 @@ workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNI
 > # printf %s '你的密码' | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 > ```
 >
-> 若报 `Invalid symbol 37, offset 348`：37 是 `%` 的 ASCII 码，348 正好是私钥文件长度，说明 secret 末尾多了一个 `%`。这通常是从 zsh 终端 `cat` 输出复制时，把 zsh 在文件末尾（无换行）显示的反色 `%` 标记一起复制进去了。workflow 里已加自动清理步骤（剥掉 `%`、空白和换行），所以即使 secret 带了多余字符也能构建；但仍建议用上面的 `<` 重定向方式重设，保持 secret 干净。
+> 若报 `Invalid symbol 37, offset 348`：37 是 `%` 的 ASCII 码，说明 Secret 末尾混入了 `%`，通常是从 zsh 的 `cat` 输出复制时带上了终端标记。新 workflow 不再静默清洗私钥，而会在 `validate` job 直接失败；按上面的重定向命令重设 Secret。
 >
 > 若已误建 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（尤其是非空值），用 `gh secret delete TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 删除后再重跑。
 >
@@ -268,6 +324,18 @@ updater 的 endpoint 是 `/releases/latest/download/latest.json`。**草稿 Rele
 客户端检测已接入：启动时延迟 3 秒静默检测一次，发现新版本时顶栏更新按钮出现高亮圆点并弹出提示；点击顶栏更新按钮可手动检测。确认后 `check()` → `downloadAndInstall()`（带下载进度）→ `relaunch()`。启动静默检测的失败会被忽略，不打扰用户。
 
 > 旧的 v0.1.1 用户因当时未带 updater 插件，收不到更新提示，属正常现象；从接入 updater 后的第一个正式版本起才生效。
+
+### 6.3 受保护环境与操作系统代码签名
+
+在仓库 **Settings → Environments** 创建名为 `release` 的环境，把 6.2 的 updater 凭据和下面的系统签名凭据保存在该环境中。为了让 tag push 后立即开始构建，不要给这个环境配置 Required reviewers；需要阻止未授权 tag 时，应使用仓库 tag 规则或保护规则。
+
+updater 的 minisign 签名与操作系统代码签名是两层独立保护：
+
+- **macOS**：按 Tauri 约定的环境变量配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`。workflow 会把这些值传给 Tauri，由它完成 Developer ID 签名和公证。
+- **Windows**：配置 `WINDOWS_CERTIFICATE`（PFX 文件的 Base64 内容）和 `WINDOWS_CERTIFICATE_PASSWORD`。workflow 在 Windows runner 导入证书，并通过 Tauri 的 `certificateThumbprint` 配置完成 Authenticode 签名。
+- 缺少系统签名凭据时仍可做内部构建，但 workflow 只会留下未签名草稿；这种草稿不应发布到稳定通道。
+
+updater 私钥必须离线备份。丢失后无法继续给已安装用户发布更新；泄露后攻击者可以签署恶意更新。不要在普通密钥轮换中随意替换它，因为已安装客户端只信任配置中的旧公钥。
 
 ---
 
@@ -321,7 +389,7 @@ CI 打包统一使用 `eugeneware/ffmpeg-static` 的 `b6.1.1` 静态构建（mac
 
 ### 7.4 签名与公证
 
-macOS 需开发者签名 + 公证（否则用户需手动解除隔离）；Windows 建议代码签名规避 SmartScreen 提示。操作见第 6 节。
+updater 签名保证应用内更新包没有被篡改；macOS Developer ID / 公证和 Windows Authenticode 负责系统安装信任。两者的凭据和检查方式见 6.2、6.3。
 
 ---
 
