@@ -54,7 +54,7 @@
   "plugins": {
     "updater": {
       "requireSignedVersion": true,
-      "pubkey": "PLACEHOLDER_PUBLIC_KEY_REPLACE_ME",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEzNDZGRkFFMjk4NUM2NEUKUldST3hvVXBydjlHbzhBVFMxSjVQVC9oT1Fqa09PNS8zZlYrWmRya2RyWVAyTUl1UXBZenFwbEwK",
       "endpoints": [
         "https://github.com/Darcrandex/foutube/releases/latest/download/latest.json"
       ]

@@ -234,7 +234,9 @@ workflow 已引用这两个 secret，build 时注入 `TAURI_SIGNING_PRIVATE_KEY`
 
 updater 的 endpoint 是 `/releases/latest/download/latest.json`。**草稿 Release 不会成为 latest**，因此每次发布必须在草稿里确认产物无误后点 **Publish release** 正式发布，客户端才能检测到更新。
 
-> 当前客户端检测逻辑尚未接入（仅完成配置层）。接入后：启动时静默检测 + 顶栏手动入口；`check()` → `downloadAndInstall()` → `relaunch()`。旧的 v0.1.1 用户因未带 updater 插件收不到更新，属正常现象。
+客户端检测已接入：启动时延迟 3 秒静默检测一次，发现新版本时顶栏更新按钮出现高亮圆点并弹出提示；点击顶栏更新按钮可手动检测。确认后 `check()` → `downloadAndInstall()`（带下载进度）→ `relaunch()`。启动静默检测的失败会被忽略，不打扰用户。
+
+> 旧的 v0.1.1 用户因当时未带 updater 插件，收不到更新提示，属正常现象；从接入 updater 后的第一个正式版本起才生效。
 
 ---
 

@@ -3,6 +3,7 @@ import { DownloadQueue } from "@/components/DownloadQueue";
 import { FormatSelector } from "@/components/FormatSelector";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { UpdateChecker } from "@/components/UpdateChecker";
 import { UrlInput } from "@/components/UrlInput";
 import { useDownloadEvents } from "@/hooks/useDownloadEvents";
 import { useTheme } from "@/hooks/useTheme";
@@ -19,6 +20,7 @@ export default function App() {
           <h1 className="text-base font-medium">FouTube</h1>
         </div>
         <div className="flex items-center gap-1">
+          <UpdateChecker />
           <ThemeToggle />
           <SettingsPanel />
         </div>
