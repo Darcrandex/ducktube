@@ -164,7 +164,7 @@ pnpm tauri build
 
 已提供 `.github/workflows/release.yml` 与 `scripts/prepare-binaries.mjs`：
 
-- 触发方式：**只在 GitHub Actions 页面手动 Run workflow**，填写要构建的 tag（例如 `v0.1.3`）；推送 tag 不会自动触发构建
+- 触发方式：**只在 GitHub Actions 页面手动 Run workflow**，默认自动使用仓库里最新的 `v*` tag，无需填写；推送 tag 不会自动触发构建
 - 构建矩阵：macOS arm64、macOS x86_64、Windows x64、Linux x64
 - 每个 job 先 checkout 到填写的 tag，再按 `TARGET_TRIPLE` 下载当前平台的四个 sidecar，执行 `pnpm tauri build`
 - yt-dlp / ffmpeg / ffprobe / deno 全部由 CI 按需下载，不提交进仓库
@@ -183,7 +183,7 @@ pnpm release minor
 pnpm release major
 ```
 
-第 3 步：到仓库 **Actions → Release → Run workflow**，填入 `v0.1.4` 手动触发构建。脚本推送分支和 tag **不会**触发构建。
+第 3 步：到仓库 **Actions → Release → Run workflow**，直接点运行即可，会自动构建最新的 `v0.1.4` tag。脚本推送分支和 tag **不会**触发构建；若要构建旧 tag，可在 Run workflow 时填写 `tag_name` 覆盖。
 
 `pnpm release` 从 `package.json` 读取当前版本并自动递增，同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 四处版本号，生成 `chore: release vX.Y.Z` 提交和 annotated tag，并推送到 `origin`。
 
@@ -255,7 +255,7 @@ workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNI
 > # printf %s '你的密码' | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 > ```
 >
-> 若报 `Invalid symbol 37, offset 348`：37 是 `%` 的 ASCII 码，348 正好是私钥文件长度，说明 secret 末尾多了一个 `%`。这通常是从 zsh 终端 `cat` 输出复制时，把 zsh 在文件末尾（无换行）显示的反色 `%` 标记一起复制进去了。用上面的 `<` 重定向方式重设即可。
+> 若报 `Invalid symbol 37, offset 348`：37 是 `%` 的 ASCII 码，348 正好是私钥文件长度，说明 secret 末尾多了一个 `%`。这通常是从 zsh 终端 `cat` 输出复制时，把 zsh 在文件末尾（无换行）显示的反色 `%` 标记一起复制进去了。workflow 里已加自动清理步骤（剥掉 `%`、空白和换行），所以即使 secret 带了多余字符也能构建；但仍建议用上面的 `<` 重定向方式重设，保持 secret 干净。
 >
 > 若已误建 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（尤其是非空值），用 `gh secret delete TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 删除后再重跑。
 >
