@@ -85,7 +85,16 @@ pub(crate) fn push_request_args(app: &AppHandle, args: &mut Vec<String>, setting
             args.push(proxy.clone());
         }
     }
-    if let Some(browser) = &settings.cookies_browser {
+    // 显式导入的 cookies.txt 优先：Windows 上 Chrome / Edge 新版 Cookie 无法被 yt-dlp 自动解密。
+    if let Some(file) = settings
+        .cookies_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--cookies".into());
+        args.push(file.to_string());
+    } else if let Some(browser) = &settings.cookies_browser {
         if !browser.trim().is_empty() {
             args.push("--cookies-from-browser".into());
             args.push(browser.clone());
@@ -199,12 +208,22 @@ pub fn classify_ytdlp_error(stderr: &str) -> String {
     }
 }
 
-/// 判断是否为读取浏览器 Cookies 失败，并生成可操作的中文提示。
-/// 典型原文：`ERROR: could not find chromium cookies database in "C:\Users\...\Chromium\User Data"`
+/// 判断是否为读取浏览器 / 文件 Cookies 失败，并生成可操作的中文提示。
+/// 典型原文：
+/// - `ERROR: could not find chromium cookies database in "C:\...\Chromium\User Data"`
+/// - `ERROR: Could not copy Chrome cookie database. See .../issues/7271`（Windows 浏览器占用数据库）
+/// - `ERROR: Failed to decrypt with DPAPI. See .../issues/10927`（Windows Chrome/Edge 新版 App-Bound 加密）
 fn classify_cookie_error(stderr: &str) -> Option<String> {
     let lower = stderr.to_lowercase();
     if !cookies::is_cookie_error_text(&lower) {
         return None;
+    }
+
+    if lower.contains("netscape") {
+        return Some(
+            "读取 Cookies 文件失败：文件格式不正确，请使用浏览器扩展导出 Netscape 格式的 cookies.txt 后重新选择。"
+                .into(),
+        );
     }
 
     let error_line = stderr
@@ -222,6 +241,14 @@ fn classify_cookie_error(stderr: &str) -> Option<String> {
         .unwrap_or("");
     let browser = browsers::display_name(browser_key);
 
+    if lower.contains("could not copy")
+        || (lower.contains("permission") && lower.contains("cookie"))
+    {
+        return Some(format!(
+            "读取浏览器 Cookies 失败：{browser} 正在运行，无法复制 Cookies 数据库。请完全退出该浏览器（包括托盘图标与“关闭后继续运行后台应用”的进程）后重试，或改用 Firefox / 导入 cookies.txt。"
+        ));
+    }
+
     if lower.contains("cookies database") {
         let dir = error_line
             .split(" in \"")
@@ -230,15 +257,21 @@ fn classify_cookie_error(stderr: &str) -> Option<String> {
             .map(|d| format!("（{}）", d))
             .unwrap_or_default();
         return Some(format!(
-            "读取浏览器 Cookies 失败：未找到 {} 的 Cookies 数据库{}。请确认已安装该浏览器并至少启动登录过一次；或在设置中改选实际登录 YouTube 的浏览器，或选择“不使用 Cookies”。",
+            "读取浏览器 Cookies 失败：未找到 {} 的 Cookies 数据库{}。请确认已安装该浏览器并至少启动登录过一次；或在设置中改选实际登录 YouTube 的浏览器 / 导入 cookies.txt，或选择“不使用 Cookies”。",
             browser, dir
         ));
     }
 
-    Some(format!(
-        "读取浏览器 Cookies 失败：无法解密或访问 {} 的 Cookies。请确认浏览器已登录、未被其他程序占用，必要时关闭浏览器后重试，或在设置中改选其他浏览器 / 不使用 Cookies。",
-        browser
-    ))
+    if cfg!(target_os = "windows") {
+        Some(format!(
+            "读取浏览器 Cookies 失败：无法解密 {browser} 的 Cookies。{}",
+            cookies::cookie_guidance()
+        ))
+    } else {
+        Some(format!(
+            "读取浏览器 Cookies 失败：无法解密或访问 {browser} 的 Cookies。请确认浏览器已登录、未被其他程序占用，必要时关闭浏览器后重试，或在设置中改选其他浏览器 / 不使用 Cookies。"
+        ))
+    }
 }
 
 fn emit_progress(app: &AppHandle, payload: &ProgressPayload) {
@@ -578,6 +611,24 @@ mod tests {
             classify_ytdlp_error("ERROR: Failed to decrypt with DPAPI. See help for more info");
         assert!(msg.contains("读取浏览器 Cookies 失败"), "msg={msg}");
         assert!(msg.contains("无法解密"), "msg={msg}");
+    }
+
+    #[test]
+    fn cookie_copy_failure_on_windows_is_classified() {
+        // Windows 上 Chrome / Edge 正在运行时的真实报错（yt-dlp#7271）。
+        let msg = classify_ytdlp_error(
+            "ERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info",
+        );
+        assert!(msg.contains("读取浏览器 Cookies 失败"), "msg={msg}");
+        assert!(msg.contains("无法复制 Cookies 数据库"), "msg={msg}");
+        assert!(msg.contains("退出"), "msg={msg}");
+    }
+
+    #[test]
+    fn invalid_cookies_file_format_is_classified() {
+        let msg = classify_ytdlp_error("ERROR: does not look like a Netscape format cookies file");
+        assert!(msg.contains("读取 Cookies 文件失败"), "msg={msg}");
+        assert!(msg.contains("Netscape"), "msg={msg}");
     }
 
     #[test]

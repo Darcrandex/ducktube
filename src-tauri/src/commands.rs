@@ -92,9 +92,18 @@ pub fn get_settings(settings: State<'_, std::sync::Mutex<AppSettings>>) -> AppRe
 #[tauri::command]
 pub fn save_settings(
     app: AppHandle,
-    settings: AppSettings,
+    mut settings: AppSettings,
     state: State<'_, std::sync::Mutex<AppSettings>>,
 ) -> AppResult<()> {
+    // Cookies 文件优先于浏览器读取，二者同时存在时清掉浏览器来源，避免设置含义不一致。
+    if settings
+        .cookies_file
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        settings.cookies_browser = None;
+    }
     store::save_settings(&app, &settings)?;
     *state.lock().unwrap() = settings;
     // 调高并发数后立即补位，不必等待当前任务结束。
@@ -127,6 +136,7 @@ pub async fn fetch_cookies(
         // 先落盘成功后再更新内存状态，避免保存失败时内存与 settings.json 不一致。
         let mut next = state.lock().unwrap().clone();
         next.cookies_browser = Some(result.browser.clone());
+        next.cookies_file = None;
         store::save_settings(&app, &next)?;
         *state.lock().unwrap() = next;
     }

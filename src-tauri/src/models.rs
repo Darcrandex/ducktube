@@ -58,6 +58,9 @@ pub struct ProgressPayload {
 pub struct AppSettings {
     pub download_dir: String,
     pub cookies_browser: Option<String>,
+    // 手动导入的 Netscape 格式 cookies.txt；非空时优先于 --cookies-from-browser。
+    #[serde(default)]
+    pub cookies_file: Option<String>,
     pub proxy: Option<String>,
     pub player_client: Option<String>,
     pub concurrent_downloads: u32,
@@ -69,6 +72,7 @@ impl Default for AppSettings {
         Self {
             download_dir: String::new(),
             cookies_browser: None,
+            cookies_file: None,
             proxy: None,
             player_client: None,
             concurrent_downloads: 2,

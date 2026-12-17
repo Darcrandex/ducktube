@@ -89,6 +89,7 @@ export interface CookieFetchResult {
 export interface AppSettings {
   downloadDir: string;
   cookiesBrowser: string | null;
+  cookiesFile: string | null;
   proxy: string | null;
   playerClient: string | null;
   concurrentDownloads: number;

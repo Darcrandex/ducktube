@@ -55,10 +55,63 @@ async fn probe_version(app: &AppHandle, name: &str, version_arg: &str) -> (bool,
     }
 }
 
-/// 验证当前配置的浏览器 Cookies 能否被 yt-dlp 真正读取。
+/// 验证手动导入的 cookies.txt 能否被 yt-dlp 正常解析。
+async fn probe_cookie_file(app: &AppHandle, path: &str) -> (CheckStatus, String) {
+    if !PathBuf::from(path).is_file() {
+        return (
+            CheckStatus::Error,
+            format!("Cookies 文件不存在或不可读：{}", path),
+        );
+    }
+    let cmd = match app.shell().sidecar("yt-dlp") {
+        Ok(c) => c,
+        Err(e) => return (CheckStatus::Error, format!("无法启动 yt-dlp：{}", e)),
+    };
+    match cmd
+        .args(["--cookies", path, "--no-warnings", "foutube-invalid-url"])
+        .output()
+        .await
+    {
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if cookies::is_cookie_error_text(&stderr.to_lowercase()) {
+                (
+                    CheckStatus::Error,
+                    format!(
+                        "Cookies 文件读取失败：{}。请用浏览器扩展重新导出 Netscape 格式的 cookies.txt。",
+                        cookies::short_reason(&stderr)
+                    ),
+                )
+            } else {
+                (
+                    CheckStatus::Ok,
+                    format!("已配置 Cookies 文件（{}）；读取正常", path),
+                )
+            }
+        }
+        Err(e) => (CheckStatus::Error, format!("启动 yt-dlp 失败：{}", e)),
+    }
+}
+
+/// 验证当前配置的 Cookies 来源（cookies.txt 文件优先，其次浏览器）能否被 yt-dlp 真正读取。
 /// 传一个无效 URL，使 yt-dlp 只做初始化（含加载 cookies）后立即返回，
 /// 不产生网络请求：若 cookies 加载失败会给出明确错误，否则只报 Unsupported URL。
-async fn probe_cookies(app: &AppHandle, browser: &str) -> (CheckStatus, String) {
+async fn probe_cookies(app: &AppHandle, settings: &AppSettings) -> (CheckStatus, String) {
+    if let Some(file) = settings
+        .cookies_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return probe_cookie_file(app, file).await;
+    }
+    let browser = settings
+        .cookies_browser
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+
     let install_detail = match browsers::is_installed_by_value(browser) {
         Some(true) => "浏览器已安装".to_string(),
         Some(false) => {
@@ -87,9 +140,10 @@ async fn probe_cookies(app: &AppHandle, browser: &str) -> (CheckStatus, String) 
                 (
                     CheckStatus::Error,
                     format!(
-                        "{}；读取失败：{}。请在设置中改选实际登录 YouTube 的浏览器，或选择“不使用 Cookies”",
+                        "{}；读取失败：{}。{}",
                         install_detail,
-                        first_line(&stderr)
+                        cookies::short_reason(&stderr),
+                        cookies::cookie_guidance()
                     ),
                 )
             } else {
@@ -376,12 +430,20 @@ pub async fn run_diagnostics(
         detail,
     });
 
-    let (status, detail) = match &settings.cookies_browser {
-        Some(b) if !b.trim().is_empty() => probe_cookies(&app, b.trim()).await,
-        _ => (
+    let has_cookie_source = [
+        settings.cookies_file.as_deref(),
+        settings.cookies_browser.as_deref(),
+    ]
+    .iter()
+    .flatten()
+    .any(|v| !v.trim().is_empty());
+    let (status, detail) = if has_cookie_source {
+        probe_cookies(&app, &settings).await
+    } else {
+        (
             CheckStatus::Skip,
             "未配置浏览器 Cookies（公开视频无需配置）".into(),
-        ),
+        )
     };
     checks.push(CheckResult {
         id: "cookies".into(),

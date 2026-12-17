@@ -4,6 +4,7 @@ import type { AppSettings } from "@/lib/types";
 const defaultSettings: AppSettings = {
   downloadDir: "",
   cookiesBrowser: null,
+  cookiesFile: null,
   proxy: null,
   playerClient: null,
   concurrentDownloads: 2,

@@ -28,6 +28,13 @@ const AUTH_COOKIE_NAMES: &[&str] = &[
 ];
 
 // 扫描顺序：优先常见且 Cookies 可读性好的浏览器，Safari 放最后（通常需要额外权限）。
+// Windows 上 Chromium 系浏览器（Chrome / Edge 等）新版 Cookie 受 App-Bound 加密保护，
+// yt-dlp 无法自动解密，因此把 Firefox 提到最前（其 Cookie 存储在本地可读）。
+#[cfg(target_os = "windows")]
+const BROWSER_PRIORITY: &[&str] = &[
+    "firefox", "chrome", "edge", "brave", "chromium", "vivaldi", "opera", "safari",
+];
+#[cfg(not(target_os = "windows"))]
 const BROWSER_PRIORITY: &[&str] = &[
     "chrome", "edge", "firefox", "brave", "chromium", "vivaldi", "opera", "safari",
 ];
@@ -42,15 +49,20 @@ pub struct CookieStats {
     pub auth: usize,
 }
 
-/// 判断 yt-dlp 的 stderr 是否为读取浏览器 Cookies 失败（数据库缺失 / 无法解密等）。
+/// 判断 yt-dlp 的 stderr 是否为读取浏览器 Cookies 失败
+/// （数据库缺失 / 被浏览器占用无法复制 / 无法解密 / Cookies 文件格式不对等）。
 pub fn is_cookie_error_text(lower: &str) -> bool {
     lower.contains("cookies database")
         || (lower.contains("could not find") && lower.contains("cookie"))
         || (lower.contains("failed to") && lower.contains("cookie"))
+        || (lower.contains("could not copy") && lower.contains("cookie"))
+        || (lower.contains("permission") && lower.contains("cookie"))
         || lower.contains("decrypt")
+        || lower.contains("dpapi")
         || lower.contains("keyring")
         || lower.contains("keychain")
         || lower.contains("encryption key")
+        || lower.contains("netscape")
 }
 
 fn first_error_line(stderr: &str) -> String {
@@ -63,19 +75,32 @@ fn first_error_line(stderr: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 把 yt-dlp 的原始报错压缩成简短原因，用于「一键获取」失败时的逐项说明。
-fn short_reason(stderr: &str) -> String {
+/// 把 yt-dlp 的原始报错压缩成简短原因，用于「一键获取」失败时的逐项说明与环境检测。
+pub(crate) fn short_reason(stderr: &str) -> String {
     let lower = stderr.to_lowercase();
-    if lower.contains("cookies database")
+    if lower.contains("could not copy")
+        || (lower.contains("permission") && lower.contains("cookie"))
+    {
+        // Windows 上 Chrome / Edge 运行时锁定 Cookies 数据库，yt-dlp 无法复制（yt-dlp#7271）。
+        "浏览器正在运行，无法复制 Cookies 数据库（请完全退出浏览器，包括托盘图标与后台进程后重试）"
+            .into()
+    } else if lower.contains("cookies database")
         || (lower.contains("could not find") && lower.contains("cookie"))
     {
         "未找到 Cookies 数据库（浏览器未安装或从未启动）".into()
+    } else if lower.contains("netscape") {
+        "Cookies 文件格式不正确（需要浏览器导出的 Netscape 格式 cookies.txt）".into()
     } else if lower.contains("decrypt")
+        || lower.contains("dpapi")
         || lower.contains("keyring")
         || lower.contains("keychain")
         || lower.contains("encryption key")
     {
-        "无法解密 Cookies（密钥环或系统权限受限）".into()
+        if cfg!(target_os = "windows") {
+            "无法解密 Cookies（Windows 上 Chrome / Edge 新版启用了 App-Bound 加密，yt-dlp 无法自动读取）".into()
+        } else {
+            "无法解密 Cookies（密钥环或系统权限受限）".into()
+        }
     } else {
         let line = first_error_line(stderr);
         if line.is_empty() {
@@ -83,6 +108,15 @@ fn short_reason(stderr: &str) -> String {
         } else {
             line.chars().take(80).collect()
         }
+    }
+}
+
+/// 读取浏览器 Cookies 失败时给出的下一步建议（按平台区分）。
+pub fn cookie_guidance() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Windows 上 Chrome / Edge 新版 Cookie 受系统加密保护，yt-dlp 无法自动解密：推荐改用 Firefox 登录 YouTube 后重试，或在设置中选择「Cookies 文件」导入浏览器导出的 cookies.txt。"
+    } else {
+        "请在设置中改选实际登录 YouTube 的浏览器，或选择“不使用 Cookies”。"
     }
 }
 
@@ -202,10 +236,17 @@ async fn scan_browsers(app: &AppHandle, tmp: &Path) -> AppResult<CookieFetchResu
             Ok(stats) => {
                 if stats.youtube == 0 {
                     if b.installed {
-                        notes.push(format!(
-                            "{}：未发现 YouTube Cookies（未登录 YouTube）",
-                            b.label
-                        ));
+                        notes.push(if stats.total == 0 {
+                            format!(
+                                "{}：未读取到任何 Cookies（浏览器可能从未启动，或 Cookies 受系统加密保护无法读取）",
+                                b.label
+                            )
+                        } else {
+                            format!(
+                                "{}：未发现 YouTube Cookies（未登录 YouTube）",
+                                b.label
+                            )
+                        });
                     }
                     continue;
                 }
@@ -224,7 +265,9 @@ async fn scan_browsers(app: &AppHandle, tmp: &Path) -> AppResult<CookieFetchResu
                 }
             }
             Err(reason) => {
-                if b.installed {
+                // 已安装的浏览器一定记录原因；未检测到的浏览器只记录数据库占用 / 解密等
+                // 实质错误，避免对未安装项刷“未找到数据库”的噪音。
+                if b.installed || !reason.contains("未找到 Cookies 数据库") {
                     notes.push(format!("{}：{}", b.label, reason));
                 }
             }
@@ -241,14 +284,10 @@ async fn scan_browsers(app: &AppHandle, tmp: &Path) -> AppResult<CookieFetchResu
         });
     }
 
-    let tried = if notes.is_empty() {
-        String::new()
-    } else {
-        format!(" 已尝试：{}。", notes.join("；"))
-    };
     Err(format!(
-        "未能自动获取 Cookies：请先在 Chrome / Edge / Firefox 等浏览器中登录 YouTube 并访问一次，然后重试。{}",
-        tried
+        "未能自动获取 Cookies：请先在 Chrome / Edge / Firefox 等浏览器中登录 YouTube 并访问一次，然后重试。{} 已尝试：{}。",
+        cookie_guidance(),
+        notes.join("；")
     ))
 }
 
@@ -291,8 +330,30 @@ mod tests {
         assert!(is_cookie_error_text(
             "error: failed to decrypt with dpapi. see help"
         ));
+        assert!(is_cookie_error_text(
+            "error: could not copy chrome cookie database. see https://github.com/yt-dlp/yt-dlp/issues/7271 for more info"
+        ));
+        assert!(is_cookie_error_text(
+            "error: does not look like a netscape format cookies file"
+        ));
         assert!(!is_cookie_error_text(
             "error: [generic] 'foutube-invalid-url' is not a valid url"
         ));
+    }
+
+    #[test]
+    fn explains_cookie_copy_and_decrypt_failures() {
+        let copy = short_reason(
+            "ERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info",
+        );
+        assert!(copy.contains("浏览器正在运行"), "reason={copy}");
+        assert!(copy.contains("退出浏览器"), "reason={copy}");
+
+        let decrypt =
+            short_reason("ERROR: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927");
+        assert!(decrypt.contains("无法解密"), "reason={decrypt}");
+
+        let netscape = short_reason("ERROR: Does not look like a Netscape format cookies file");
+        assert!(netscape.contains("Netscape"), "reason={netscape}");
     }
 }

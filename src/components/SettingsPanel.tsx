@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cookie,
+  FileText,
   FolderOpen,
   Gauge,
   Globe,
@@ -53,6 +54,8 @@ export function SettingsPanel() {
   const [fetchingCookies, setFetchingCookies] = useState(false);
   const [cookieResult, setCookieResult] = useState<CookieFetchResult | null>(null);
   const [cookieError, setCookieError] = useState<string | null>(null);
+  const [pickingCookies, setPickingCookies] = useState(false);
+  const [cookieFileError, setCookieFileError] = useState<string | null>(null);
   const [pickingDir, setPickingDir] = useState(false);
   const [dirError, setDirError] = useState<string | null>(null);
   const settings = useSettingsStore((s) => s.settings);
@@ -73,6 +76,7 @@ export function SettingsPanel() {
     setDiagError(null);
     setCookieResult(null);
     setCookieError(null);
+    setCookieFileError(null);
     setOpen(true);
   };
 
@@ -137,12 +141,34 @@ export function SettingsPanel() {
     setCookieError(null);
     try {
       const result = await ipc.fetchCookies();
-      patch({ cookiesBrowser: result.browser });
+      patch({ cookiesBrowser: result.browser, cookiesFile: null });
       setCookieResult(result);
     } catch (e) {
       setCookieError(String(e));
     } finally {
       setFetchingCookies(false);
+    }
+  };
+
+  // 选择手动导出的 Netscape 格式 cookies.txt；文件优先于浏览器读取。
+  const pickCookiesFile = async () => {
+    setPickingCookies(true);
+    setCookieFileError(null);
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        title: "选择 cookies.txt",
+        filters: [{ name: "Cookies 文件", extensions: ["txt"] }],
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setCookieResult(null);
+        setCookieError(null);
+        edit({ cookiesFile: selected, cookiesBrowser: null });
+      }
+    } catch (e) {
+      setCookieFileError(`选择失败：${String(e)}`);
+    } finally {
+      setPickingCookies(false);
     }
   };
 
@@ -266,7 +292,7 @@ export function SettingsPanel() {
                   浏览器 Cookies
                 </p>
                 <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                  用于会员、年龄限制或人机验证场景。先在浏览器登录 YouTube，再获取即可，无需手动导出。
+                  用于会员、年龄限制或人机验证场景。先在浏览器登录 YouTube，再点「一键获取」；Windows 上可直接导入导出的 cookies.txt。
                 </p>
               </div>
               <Button
@@ -309,10 +335,14 @@ export function SettingsPanel() {
                   onChange={(e) => {
                     setCookieResult(null);
                     setCookieError(null);
-                    edit({ cookiesBrowser: e.target.value || null });
+                    edit({ cookiesBrowser: e.target.value || null, cookiesFile: null });
                   }}
                 >
-                  <option value="">不使用 Cookies</option>
+                  <option value="">
+                    {settings.cookiesFile
+                      ? "不使用浏览器 Cookies（当前使用 Cookies 文件）"
+                      : "不使用 Cookies"}
+                  </option>
                   {browsers.map((b) => (
                     <option key={b.value} value={b.value}>
                       {b.label}
@@ -325,6 +355,50 @@ export function SettingsPanel() {
                   {browsers.length > 0 && ` 当前检测到 ${installedCount} 个已安装浏览器。`}
                 </span>
               </label>
+
+              <div className="block rounded-md border border-dashed px-3 py-2.5">
+                <span className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <FileText className="h-3.5 w-3.5" />
+                  Cookies 文件（cookies.txt）
+                </span>
+                <div className="flex gap-2">
+                  <Input
+                    readOnly
+                    value={settings.cookiesFile || "未选择（可选，选择后优先于浏览器读取）"}
+                    title={settings.cookiesFile ?? undefined}
+                    className="min-w-0 flex-1"
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={pickCookiesFile}
+                    disabled={pickingCookies}
+                    className="shrink-0"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    {pickingCookies ? "选择中" : "选择文件"}
+                  </Button>
+                  {settings.cookiesFile && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title="清除 Cookies 文件"
+                      onClick={() => edit({ cookiesFile: null })}
+                      className="shrink-0 px-2"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+                {cookieFileError ? (
+                  <span className="mt-1 block text-[11px] text-destructive">{cookieFileError}</span>
+                ) : (
+                  <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
+                    Windows 上 Chrome / Edge 新版 Cookie 受系统加密保护，无法自动读取：可用浏览器扩展（如 Get cookies.txt
+                    LOCALLY）导出 Netscape 格式的 cookies.txt 后在此选择，或改用 Firefox 登录 YouTube 后点「一键获取」。选择文件后优先使用该文件。
+                  </span>
+                )}
+              </div>
             </div>
           </section>
 

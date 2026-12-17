@@ -31,6 +31,7 @@ FouTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里：粘贴�
 
 - **下载目录**：自定义保存位置，留空使用系统默认下载目录
 - **浏览器 Cookies**：自动检测本机已安装的 Chrome / Firefox / Safari / Edge / Brave / Chromium / Opera / Vivaldi，无需手动导出 Cookie，即可访问会员 / 年龄限制内容
+- **Cookies 文件导入**：可选择浏览器导出的 Netscape 格式 `cookies.txt`（优先于浏览器读取），Windows 上 Chrome / Edge 新版 Cookie 受系统加密保护无法自动读取时可直接使用
 - **一键获取 Cookies**：自动扫描各浏览器并检测 YouTube 登录态，优先选用已登录 YouTube 的浏览器，也可手动指定来源
 - **代理设置**：支持 HTTP 代理等常见代理地址
 - **Player client**：可指定 `youtube:player_client`（如 `tv,mweb`）用于应对反爬与 403
@@ -236,7 +237,10 @@ pnpm release 0.3.0       # 指定明确的更高稳定版本
 确认 `deno` sidecar 存在且可执行（用于 JS 签名求解；解析与下载时会通过 `--js-runtimes` 显式传给 yt-dlp），并可尝试在设置中调整 Player client（如 `tv,mweb`）或配置代理 IP。
 
 **Q：需要下载会员 / 年龄限制视频？**
-在设置中点击「一键获取」自动选用已登录 YouTube 的浏览器，或手动选择对应浏览器，FouTube 会通过 `--cookies-from-browser` 直接读取该浏览器 Cookies，无需手动导出。
+在设置中点击「一键获取」自动选用已登录 YouTube 的浏览器，或手动选择对应浏览器，FouTube 会通过 `--cookies-from-browser` 直接读取该浏览器 Cookies，无需手动导出；也可以在设置中选择浏览器导出的 Netscape 格式 `cookies.txt`（优先于浏览器读取）。
+
+**Q：Windows 上一键获取 / 读取浏览器 Cookies 总是失败？**
+Windows 上 Chrome、Edge 等 Chromium 浏览器有两个限制：浏览器运行时 Cookies 数据库被锁定（需完全退出浏览器，包括托盘图标与后台进程），且新版启用了 App-Bound 加密使 yt-dlp 无法自动解密。推荐两种方式：改用 Firefox 登录 YouTube 后选择该浏览器 / 一键获取；或在浏览器中用扩展（如 Get cookies.txt LOCALLY）导出 Netscape 格式的 `cookies.txt`，在设置的「Cookies 文件」中选择导入。
 
 ---
 

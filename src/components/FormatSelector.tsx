@@ -96,14 +96,15 @@ export function FormatSelector() {
   };
 
   if (parseError) {
-    const cookieFailure = parseError.includes("读取浏览器 Cookies 失败");
+    const cookieFailure =
+      parseError.includes("读取浏览器 Cookies 失败") || parseError.includes("读取 Cookies 文件失败");
     return (
       <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
         <p className="font-medium">解析失败</p>
         <p className="mt-1 break-words text-xs opacity-90">{parseError}</p>
         <p className="mt-2 text-xs opacity-70">
           {cookieFailure
-            ? "请在设置中调整浏览器 Cookies 选项后重试，或运行环境检测查看详情。"
+            ? "请在设置中调整 Cookies 来源（Windows 上建议导入 cookies.txt 或改用 Firefox）后重试，或运行环境检测查看详情。"
             : "请检查链接、网络、代理设置，或在设置中运行环境检测。"}
         </p>
       </div>
