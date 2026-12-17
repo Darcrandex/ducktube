@@ -79,7 +79,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # updater 强制签名：私钥内容与密码从 GitHub Secrets 注入。
-          # 私钥内容可以是 PEM 字符串本身，也可以是仓库内的文件路径。
+          # 私钥是 signer generate 输出的一行 base64 字符串（不要解码）；
+          # 空密码生成的密钥不需要配置 PASSWORD，未设置时 Tauri 会按空密码处理。
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:

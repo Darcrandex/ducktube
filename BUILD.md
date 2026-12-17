@@ -217,18 +217,45 @@ pnpm tauri signer generate -- -w ~/.tauri/foutube.key
 
 **第二步：把公钥填入 `src-tauri/tauri.conf.json`**
 
-将 `plugins.updater.pubkey` 的占位值 `PLACEHOLDER_PUBLIC_KEY_REPLACE_ME` 替换为公钥文件的**完整内容**（PEM 字符串本身，不是文件路径）。
+将 `plugins.updater.pubkey` 的占位值 `PLACEHOLDER_PUBLIC_KEY_REPLACE_ME` 替换为公钥文件的**完整内容**（一行 base64 字符串，不是文件路径）。
 
 **第三步：把私钥配到 GitHub Secrets**
 
-在仓库 **Settings → Secrets and variables → Actions** 新建两个 secret：
+在仓库 **Settings → Secrets and variables → Actions** 新建 secret：
 
 | Secret 名 | 值 |
 |---|---|
-| `TAURI_SIGNING_PRIVATE_KEY` | 私钥文件的完整内容（PEM 字符串），不是路径 |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成密钥时设的 passphrase；没有设则留空或建一个空值 secret |
+| `TAURI_SIGNING_PRIVATE_KEY` | **必填**：私钥文件的完整内容（一行 base64 字符串），不是路径，也不要解码 |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | **仅当生成密钥时设了 passphrase 才需要**；空密码生成的密钥不要创建此项，否则 Tauri 会拿这个密码解密并报 `Wrong password for that key` |
 
-workflow 已引用这两个 secret，build 时注入 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，产物即可正确签名。
+workflow 会注入这两个 secret。空密码密钥不需要配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，Tauri 会自动按空密码处理。
+
+> **排障：日志报 `failed to decode secret key: incorrect updater private key password: Missing comment in secret key`**
+>
+> 安装包本身已构建成功，失败发生在 updater 签名阶段，不是代码问题。`tauri signer generate` 写出的 `~/.tauri/foutube.key` 是 **base64 字符串**；如果先解码再手工复制，很容易漏掉第一行 `untrusted comment: ...`，Tauri 就会报这个错。注意密钥注释里的 `rsign encrypted secret key` 是 minisign 的固定格式，**空密码生成的密钥也是这样**，不能据此判断设过密码。
+>
+> 先在本地验证密钥（空密码就不要带 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）：
+>
+> ```bash
+> printf 'updater-test' > /tmp/foutube-sign-test.txt
+> TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/foutube.key)" \
+> pnpm tauri signer sign /tmp/foutube-sign-test.txt
+> rm -f /tmp/foutube-sign-test.txt /tmp/foutube-sign-test.txt.sig
+> ```
+>
+> 提示 `Your file was signed successfully` 后再重设 Secret（用命令写入，避免复制粘贴漏行）：
+>
+> ```bash
+> # 私钥：直接用文件内容，不要解码、不要手工复制
+> printf %s "$(cat ~/.tauri/foutube.key)" | gh secret set TAURI_SIGNING_PRIVATE_KEY
+>
+> # 只有生成时设过 passphrase 才需要下面这一项，且必须与生成时完全一致
+> # printf %s '你的密码' | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+> ```
+>
+> 若已误建 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（尤其是非空值），用 `gh secret delete TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 删除后再重跑。
+>
+> 修好后到失败的 Actions 运行页点 **Re-run all jobs** 即可，不需要重新打 tag。
 
 **第四步：正式发布（关键）**
 
