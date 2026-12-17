@@ -1,6 +1,8 @@
 name: Release
 
-# 发布脚本把 annotated tag 推送到仓库后自动构建，并在全部平台成功后创建草稿 Release。
+# 推送 v* annotated tag 后自动构建四个平台的安装包，全部成功后创建草稿 Release。
+# 草稿需要人工检查后，在 GitHub Releases 页面点击 Publish release 才会正式发布。
+
 on:
   push:
     tags:
@@ -21,7 +23,6 @@ jobs:
   validate:
     name: Validate release
     runs-on: ubuntu-22.04
-    environment: release
     outputs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
@@ -50,22 +51,10 @@ jobs:
         id: release
         run: node scripts/check-release.mjs --tagged --github-output
 
-      - name: Install minisign verifier
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
-
-      - name: Verify updater signing key
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node scripts/verify-signing-key.mjs
-
   build:
     name: Build ${{ matrix.target }}
     needs: validate
     runs-on: ${{ matrix.platform }}
-    environment: release
     permissions:
       contents: read
     strategy:
@@ -74,10 +63,10 @@ jobs:
         include:
           - platform: macos-15
             target: aarch64-apple-darwin
-            bundles: app,dmg
+            bundles: dmg
           - platform: macos-15-intel
             target: x86_64-apple-darwin
-            bundles: app,dmg
+            bundles: dmg
           - platform: windows-2022
             target: x86_64-pc-windows-msvc
             bundles: nsis
@@ -141,7 +130,7 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           if (-not $env:WINDOWS_CERTIFICATE) {
-            Write-Host "::notice::未配置 WINDOWS_CERTIFICATE，本次仅生成未签名草稿"
+            Write-Host "::notice::未配置 WINDOWS_CERTIFICATE，本次生成未签名安装包"
             exit 0
           }
           if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) {
@@ -165,9 +154,7 @@ jobs:
         env:
           RELEASE_TARGET: ${{ matrix.target }}
           RELEASE_BUNDLES: ${{ matrix.bundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS 代码签名与公证；未配置时仍可生成仅供内部验收的草稿。
+          # macOS 代码签名与公证；未配置时生成未签名安装包。
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -175,9 +162,6 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
-            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          fi
           for name in \
             APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
             APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
@@ -214,7 +198,6 @@ jobs:
     name: Create draft release
     needs: [validate, build]
     runs-on: ubuntu-22.04
-    environment: release
     permissions:
       contents: write
     steps:
@@ -224,11 +207,6 @@ jobs:
           ref: ${{ needs.validate.outputs.source_sha }}
           fetch-depth: 0
 
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
       - name: Download platform artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -236,27 +214,38 @@ jobs:
           path: staging
           merge-multiple: true
 
-      - name: Install minisign verifier
+      - name: Verify artifacts and generate checksums
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
-
-      - name: Assemble and verify release
-        run: >-
-          node scripts/assemble-release.mjs
-          --input staging
-          --output release
-          --version "${{ needs.validate.outputs.version }}"
-          --tag "${{ needs.validate.outputs.tag }}"
-          --repository "${{ github.repository }}"
-          --verify-signatures
+          set -euo pipefail
+          expected=(
+            "aarch64-apple-darwin/FouTube_${VERSION}_aarch64.dmg"
+            "x86_64-apple-darwin/FouTube_${VERSION}_x86_64.dmg"
+            "x86_64-pc-windows-msvc/FouTube_${VERSION}_x64-setup.exe"
+            "x86_64-unknown-linux-gnu/FouTube_${VERSION}_amd64.AppImage"
+            "x86_64-unknown-linux-gnu/FouTube_${VERSION}_amd64.deb"
+          )
+          for file in "${expected[@]}"; do
+            if [ ! -s "staging/$file" ]; then
+              echo "缺少发布产物: $file" >&2
+              exit 1
+            fi
+          done
+          (
+            cd staging
+            find . -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
 
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          gh release create "$TAG" release/* \
+          set -euo pipefail
+          mapfile -t files < <(find staging -type f ! -name SHA256SUMS.txt | LC_ALL=C sort)
+          gh release create "$TAG" "${files[@]}" staging/SHA256SUMS.txt \
             --verify-tag \
             --draft \
             --generate-notes \

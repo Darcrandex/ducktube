@@ -221,7 +221,7 @@ YouTube 已完成一轮底层反爬架构升级，主要变化与应对：
 | Windows | NSIS / MSI 安装包 | 需处理 SmartScreen 签名 |
 | Linux | AppImage / deb | 注意 sidecar 执行权限 |
 
-已落地 `.github/workflows/release.yml`：推送 `v*` 标签后按矩阵构建四个目标，CI 先下载对应平台 sidecar 再打包，产物上传到草稿 Release。签名与公证需配置证书后启用（workflow 中已留注释位置）。
+已落地 `.github/workflows/release.yml` 与 `scripts/release.mjs`：提交业务代码后运行 `pnpm release` 自动递增版本、创建发布提交与 annotated tag 并推送；`v*` tag 触发 Actions 按矩阵构建四个目标并上传草稿 Release，人工检查后手动发布。签名与公证可在 Secrets 配置后启用（详见 `BUILD.md` 第 6 节）。
 
 ---
 
