@@ -135,14 +135,19 @@ export function FormatSelector() {
   if (parseError) {
     const cookieFailure =
       parseError.includes("读取浏览器 Cookies 失败") || parseError.includes("读取 Cookies 文件失败");
+    // 非 YouTube / 格式错误的链接按失效处理，给出与解析失败不同的说明。
+    const invalidLink =
+      parseError.includes("仅支持 YouTube") || parseError.includes("链接格式不正确");
     return (
       <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
-        <p className="font-medium">解析失败</p>
+        <p className="font-medium">{invalidLink ? "链接无效" : "解析失败"}</p>
         <p className="mt-1 break-words text-xs opacity-90">{parseError}</p>
         <p className="mt-2 text-xs opacity-70">
-          {cookieFailure
-            ? "请在设置中改用已登录 YouTube 的浏览器（Windows 上建议 Firefox）后重试，或运行环境检测查看详情。"
-            : "请检查链接与网络，或在设置中运行环境检测。"}
+          {invalidLink
+            ? "DuckTube 目前只支持 YouTube 视频，请粘贴 youtube.com 或 youtu.be 的视频链接。"
+            : cookieFailure
+              ? "请在设置中改用已登录 YouTube 的浏览器（Windows 上建议 Firefox）后重试，或运行环境检测查看详情。"
+              : "请检查链接与网络，或在设置中运行环境检测。"}
         </p>
       </div>
     );

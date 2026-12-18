@@ -13,6 +13,7 @@ use crate::error::AppResult;
 use crate::models::{
     AppSettings, DownloadRequest, ProgressPayload, TaskStatus, VideoFormat, VideoInfo,
 };
+use crate::youtube;
 
 const PROGRESS_PREFIX: &str = "DUCKTUBE|";
 // 下载完成、文件移动到最终位置后由 yt-dlp 打印的真实路径，用独立前缀与进度输出区分。
@@ -117,6 +118,9 @@ pub async fn parse_url_with_app(
     url: &str,
     settings: &AppSettings,
 ) -> AppResult<VideoInfo> {
+    // DuckTube 只支持 YouTube：其他平台的链接直接按失效处理，不必拉起 yt-dlp。
+    youtube::ensure_youtube_url(url)?;
+
     let args = build_parse_args(&app, url, settings);
     let cmd = app
         .shell()
@@ -137,6 +141,18 @@ pub async fn parse_url_with_app(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: Value =
         serde_json::from_str(stdout.trim()).map_err(|e| format!("解析 yt-dlp 输出失败: {}", e))?;
+
+    // 解析结果二次校验：提取器与最终页面地址都必须是 YouTube，
+    // 防止输入是 YouTube 域名但实际被重定向到其他站点。字段缺失时放行，避免误伤。
+    let extractor = json_str(&value, "extractor_key")
+        .or_else(|| json_str(&value, "extractor"))
+        .unwrap_or_default();
+    youtube::ensure_youtube_extractor(&extractor)?;
+    if let Some(web_url) = json_str(&value, "webpage_url") {
+        if !web_url.trim().is_empty() {
+            youtube::ensure_youtube_url(&web_url)?;
+        }
+    }
 
     let empty: Vec<Value> = Vec::new();
     let formats = value
@@ -500,6 +516,9 @@ pub fn start_download(
     req: DownloadRequest,
     settings: &AppSettings,
 ) -> AppResult<String> {
+    // 下载入口同样只放行 YouTube 链接（覆盖 start_download 与 retry_download）。
+    youtube::ensure_youtube_url(&req.url)?;
+
     let task_id = req.task_id.clone();
     let limit = concurrency_limit(settings);
     let _guard = state.admission.lock().unwrap();

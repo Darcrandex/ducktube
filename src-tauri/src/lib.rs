@@ -6,6 +6,7 @@ mod downloader;
 mod error;
 mod models;
 mod store;
+mod youtube;
 
 use std::sync::Mutex;
 
