@@ -106,7 +106,7 @@ const cargoTomlNext = replaceVersion(
 );
 const cargoLockNext = replaceVersion(
 	readText(VERSION_FILES.cargoLock),
-	/(name = "ducktube"\nversion = ")[^"]+(")/,
+	/(name = "ducktube"\r?\nversion = ")[^"]+(")/,
 	version,
 	"src-tauri/Cargo.lock",
 );

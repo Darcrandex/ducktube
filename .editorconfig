@@ -1,0 +1,24 @@
+# EditorConfig - 统一编辑器/IDE 的基础代码格式规范
+# https://editorconfig.org
+# 所有工具（VS Code / JetBrains / Vim 等）保存文件时自动遵循
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# Rust 源码使用 4 空格缩进
+[*.rs]
+indent_size = 4
+
+# Markdown 保留行尾空格（两个空格表示强制换行）
+[*.md]
+trim_trailing_whitespace = false
+
+# Makefile 语法要求 Tab 缩进
+[{Makefile,*.mk}]
+indent_style = tab

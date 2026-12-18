@@ -105,7 +105,7 @@ export function readReleaseVersions() {
 	const cargoTomlVersion =
 		/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(cargoToml)?.[1] ?? null;
 	const cargoLockVersion =
-		/\[\[package\]\]\nname = "ducktube"\nversion = "([^"]+)"/.exec(cargoLock)?.[1] ?? null;
+		/\[\[package\]\]\r?\nname = "ducktube"\r?\nversion = "([^"]+)"/.exec(cargoLock)?.[1] ?? null;
 
 	return {
 		pkg,
