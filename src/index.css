@@ -4,17 +4,17 @@
 
 @layer base {
   :root {
-    /* 抹茶绿主题色 - 明亮模式 */
+    /* 鸭子黄主题色 - 明亮模式 */
     --background: 0 0% 100%;
-    --foreground: 150 10% 12%;
+    --foreground: 35 12% 12%;
     --card: 0 0% 100%;
-    --card-foreground: 150 10% 12%;
-    --muted: 140 16% 95%;
-    --muted-foreground: 150 6% 42%;
-    --border: 140 12% 88%;
-    --input: 140 12% 88%;
-    --ring: 142 44% 32%;
-    --primary: 142 44% 32%;
+    --card-foreground: 35 12% 12%;
+    --muted: 45 16% 95%;
+    --muted-foreground: 35 7% 42%;
+    --border: 45 12% 88%;
+    --input: 45 12% 88%;
+    --ring: 35 92% 34%;
+    --primary: 35 92% 34%;
     --primary-foreground: 0 0% 98%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 98%;
@@ -23,18 +23,18 @@
   }
 
   .dark {
-    /* 抹茶绿主题色 - 暗黑模式 */
-    --background: 150 12% 8%;
-    --foreground: 140 12% 94%;
-    --card: 150 11% 11%;
-    --card-foreground: 140 12% 94%;
-    --muted: 150 8% 17%;
-    --muted-foreground: 140 8% 64%;
-    --border: 150 8% 20%;
-    --input: 150 8% 20%;
-    --ring: 142 38% 58%;
-    --primary: 142 38% 58%;
-    --primary-foreground: 150 30% 9%;
+    /* 鸭子黄主题色 - 暗黑模式 */
+    --background: 35 10% 9%;
+    --foreground: 45 12% 94%;
+    --card: 35 9% 12%;
+    --card-foreground: 45 12% 94%;
+    --muted: 35 8% 18%;
+    --muted-foreground: 45 8% 64%;
+    --border: 35 8% 22%;
+    --input: 35 8% 22%;
+    --ring: 46 93% 61%;
+    --primary: 46 93% 61%;
+    --primary-foreground: 35 30% 10%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 0 0% 98%;
     color-scheme: dark;

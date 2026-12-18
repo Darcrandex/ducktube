@@ -1,4 +1,3 @@
-import { Download } from "lucide-react";
 import { AboutPanel } from "@/components/AboutPanel";
 import { DownloadQueue } from "@/components/DownloadQueue";
 import { FormatSelector } from "@/components/FormatSelector";
@@ -17,7 +16,7 @@ export default function App() {
     <div className="flex h-screen flex-col bg-background">
       <header className="flex items-center justify-between border-b px-6 py-4">
         <div className="flex items-center gap-2">
-          <Download className="h-5 w-5 text-primary" />
+          <img src="/logo.svg" alt="DuckTube" className="h-6 w-6" />
           <h1 className="text-base font-medium">DuckTube</h1>
         </div>
         <div className="flex items-center gap-1">

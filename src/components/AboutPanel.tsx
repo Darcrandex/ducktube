@@ -128,9 +128,7 @@ export function AboutPanel() {
             >
               <X className="h-4 w-4" />
             </Button>
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg">
-              <Download className="h-7 w-7" />
-            </div>
+            <img src="/logo.svg" alt="DuckTube" className="h-20 w-20 drop-shadow-lg" />
             <h2 className="mt-3 flex items-center gap-1.5 text-xl font-semibold tracking-tight">
               DuckTube
               <Sparkles className="h-4 w-4 text-primary" />
