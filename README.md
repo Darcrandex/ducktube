@@ -10,6 +10,25 @@ DuckTube 把强大的 yt-dlp 引擎封装进一个原生桌面应用里，**专�
 
 ---
 
+## 界面预览
+
+> 点击图片查看大图。
+
+<table>
+  <tr>
+    <td align="center"><b>链接解析与格式选择</b></td>
+    <td align="center"><b>设置与排障</b></td>
+    <td align="center"><b>关于</b></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/preview/s1.jpg"><img src="docs/preview/s1.jpg" width="300" alt="链接解析与格式选择"></a></td>
+    <td align="center"><a href="docs/preview/s2.jpg"><img src="docs/preview/s2.jpg" width="300" alt="设置与排障"></a></td>
+    <td align="center"><a href="docs/preview/s3.jpg"><img src="docs/preview/s3.jpg" width="300" alt="关于"></a></td>
+  </tr>
+</table>
+
+---
+
 ## 功能特性
 
 ### 视频解析与格式选择
