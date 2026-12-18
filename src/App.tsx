@@ -17,7 +17,10 @@ export default function App() {
       <header className="flex items-center justify-between border-b px-6 py-4">
         <div className="flex items-center gap-2">
           <img src="/logo.svg" alt="DuckTube" className="h-6 w-6" />
-          <h1 className="text-base font-medium">DuckTube</h1>
+          <h1 className="font-hand text-xl leading-none">DuckTube</h1>
+          <span className="ml-1 border-l pl-3 text-xs text-muted-foreground">
+            YouTube 视频下载器
+          </span>
         </div>
         <div className="flex items-center gap-1">
           <AboutPanel />

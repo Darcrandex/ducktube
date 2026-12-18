@@ -313,5 +313,5 @@ A：pnpm 11 的构建脚本安全策略。`pnpm-workspace.yaml` 已将 esbuild �
 - 前端：`pnpm dev` / `pnpm build`
 - 桌面：`pnpm tauri dev` / `pnpm tauri build`
 - 包管理器：**pnpm 11.5.0**（禁用 npm）
-- 主题：抹茶绿主题色，支持浅色 / 深色 / 跟随系统（首页顶部主题按钮切换并自动保存）
+- 主题：鸭子黄主题色，支持浅色 / 深色 / 跟随系统（首页顶部主题按钮切换并自动保存）
 - 详细方案见 `DEVELOPMENT_PLAN.md`

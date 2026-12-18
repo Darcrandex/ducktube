@@ -134,7 +134,7 @@ export function AboutPanel() {
               <Sparkles className="h-4 w-4 text-primary" />
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              轻量、跨平台的现代化桌面视频下载器
+              轻量、跨平台的 Youtube 视频下载器
             </p>
             <span className="mt-3 inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-3 py-0.5 text-[11px] font-medium text-primary">
               版本 {version}

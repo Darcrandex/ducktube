@@ -2,6 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 手写风格品牌字体，用于标题等品牌化文本 */
+@font-face {
+  font-family: "EduVICWANTHand";
+  src: url("/fonts/EduVICWANTHand-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 @layer base {
   :root {
     /* 鸭子黄主题色 - 明亮模式 */
